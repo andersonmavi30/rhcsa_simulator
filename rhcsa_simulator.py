@@ -30,6 +30,7 @@ Quick Start Examples:
   %(prog)s --quick              5 random tasks (task panel in a window)
   %(prog)s --quick lvm          5 LVM tasks
   %(prog)s --exam               Full mock exam
+  %(prog)s --exam --progressive Exam limited to studied chapters
   %(prog)s --exam --no-gui      Same, terminal only
   %(prog)s --exam-version 9     Simulate EX200 v9 (RHEL 9): adds containers
   %(prog)s --learn              Domain-based study mode
@@ -49,6 +50,11 @@ Quick Start Examples:
         "--exam",
         action="store_true",
         help="Start mock exam immediately",
+    )
+    parser.add_argument(
+        "--progressive",
+        action="store_true",
+        help="With --exam, use only categories unlocked by studied chapters",
     )
     parser.add_argument(
         "--learn",
@@ -550,6 +556,7 @@ def main():
         run_exam_mode(
             gui_port=args.gui,
             gui_bind=args.gui_bind,
+            progressive=args.progressive,
         )
         return 0
 

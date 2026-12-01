@@ -7,6 +7,7 @@ import logging
 
 from utils import formatters as fmt
 from core.content import ContentRegistry
+from core.study_progress import get_study_progress
 from config.exam_objectives import get_objectives
 
 
@@ -18,9 +19,6 @@ class LearnMode:
 
     def __init__(self, gui_port=None, gui_bind="0.0.0.0"):
         self._db = None
-        # Task panel — same window every other mode uses, on by default;
-        # None (--no-gui) falls back to the terminal only. Only relevant
-        # once a "Practice this topic" jump generates a task list.
         self.gui_port = gui_port
         self.gui_bind = gui_bind
 
@@ -39,8 +37,12 @@ class LearnMode:
         """Get set of weak category names."""
         if not self.db:
             return set()
+
         try:
-            return {r["category"] for r in self.db.get_weak_categories(0.7)}
+            return {
+                row["category"]
+                for row in self.db.get_weak_categories(0.7)
+            }
         except Exception:
             return set()
 
@@ -48,29 +50,27 @@ class LearnMode:
         """Get set of categories due for spaced repetition."""
         if not self.db:
             return set()
+
         try:
-            return {r["category"] for r in self.db.get_due_categories()}
+            return {
+                row["category"]
+                for row in self.db.get_due_categories()
+            }
         except Exception:
             return set()
 
     def _format_sm2_indicator(self, categories, weak_cats, due_cats):
-        """Build SM-2 indicator string for a list of categories."""
-        indicators = []
-        for cat in categories:
-            if cat in weak_cats:
-                indicators.append(fmt.error("[WEAK AREA]"))
-            elif cat in due_cats:
-                indicators.append(fmt.warning("[DUE FOR REVIEW]"))
-
-        # Deduplicate - show most severe per domain
-        if any(cat in weak_cats for cat in categories):
+        """Build SM-2 indicator string."""
+        if any(category in weak_cats for category in categories):
             return f" {fmt.error('[WEAK AREA]')}"
-        if any(cat in due_cats for cat in categories):
+
+        if any(category in due_cats for category in categories):
             return f" {fmt.warning('[DUE FOR REVIEW]')}"
+
         return ""
 
     def start(self):
-        """Start learn mode - domain selection menu."""
+        """Start learn mode."""
         ContentRegistry.initialize()
         weak_cats = self._get_weak_categories()
         due_cats = self._get_due_categories()
@@ -78,46 +78,61 @@ class LearnMode:
         while True:
             fmt.clear_screen()
 
-            # Learn mode must show the syllabus the candidate will be graded
-            # against — v9 has a Containers domain that v10 does not.
             from config import settings
 
             exam_objectives = get_objectives()
             fmt.print_header(
-                f"LEARN MODE - EX200 v{settings.get_exam_version()} Exam Domains"
+                f"LEARN MODE - EX200 v{settings.get_exam_version()} "
+                "Exam Domains"
             )
             print()
 
             for domain_num in sorted(exam_objectives.keys()):
                 domain = exam_objectives[domain_num]
-                name = domain["name"]
-                weight = domain["weight"]
-                categories = ContentRegistry.get_categories_for_domain(domain_num)
-                indicator = self._format_sm2_indicator(
-                    categories, weak_cats, due_cats
+                categories = ContentRegistry.get_categories_for_domain(
+                    domain_num
                 )
-                cat_count = len(categories)
+                indicator = self._format_sm2_indicator(
+                    categories,
+                    weak_cats,
+                    due_cats,
+                )
 
                 fmt.print_menu_option(
                     domain_num,
-                    f"{name} ({weight}% weight, {cat_count} topics){indicator}",
+                    (
+                        f"{domain['name']} "
+                        f"({domain['weight']}% weight, "
+                        f"{len(categories)} topics){indicator}"
+                    ),
                 )
 
             print()
             fmt.print_menu_option("Q", "Back to Main Menu")
 
             max_domain = max(exam_objectives.keys())
-            choice = input(f"\nSelect domain (1-{max_domain} or Q): ").strip()
+            choice = input(
+                f"\nSelect domain (1-{max_domain} or Q): "
+            ).strip()
 
             if choice.lower() == "q":
                 return
 
             try:
                 domain_num = int(choice)
+
                 if domain_num in exam_objectives:
-                    self._show_domain_topics(domain_num, weak_cats, due_cats)
+                    self._show_domain_topics(
+                        domain_num,
+                        weak_cats,
+                        due_cats,
+                    )
                 else:
-                    print(fmt.error(f"Invalid selection. Choose 1-{max_domain}."))
+                    print(
+                        fmt.error(
+                            f"Invalid selection. Choose 1-{max_domain}."
+                        )
+                    )
                     input("Press Enter to continue...")
             except ValueError:
                 print(fmt.error("Please enter a number or Q"))
@@ -136,44 +151,50 @@ class LearnMode:
         while True:
             fmt.clear_screen()
             fmt.print_header(
-                f"Domain {domain_num}: {domain['name']} ({domain['weight']}%)"
+                f"Domain {domain_num}: "
+                f"{domain['name']} ({domain['weight']}%)"
             )
             print()
 
-            # Show objectives
             print(fmt.bold("Exam Objectives:"))
-            for obj in domain["objectives"]:
-                print(f"  - {obj}")
+            for objective in domain["objectives"]:
+                print(f"  - {objective}")
             print()
 
-            # Show topic list
             print(fmt.bold("Topics:"))
-            for i, cat in enumerate(categories, 1):
-                topic = ContentRegistry.get_topic(cat)
+            for index, category in enumerate(categories, 1):
+                topic = ContentRegistry.get_topic(category)
+
                 if not topic:
                     continue
 
                 indicator = ""
-                if cat in weak_cats:
+                if category in weak_cats:
                     indicator = f" {fmt.error('[WEAK AREA]')}"
-                elif cat in due_cats:
+                elif category in due_cats:
                     indicator = f" {fmt.warning('[DUE FOR REVIEW]')}"
 
-                stats = self._get_category_stats(cat)
-                fmt.print_menu_option(i, f"{topic['name']}{indicator}{stats}")
+                stats = self._get_category_stats(category)
+                fmt.print_menu_option(
+                    index,
+                    f"{topic['name']}{indicator}{stats}",
+                )
 
             print()
             fmt.print_menu_option("B", "Back to domains")
 
-            choice = input("\nSelect topic (number or B): ").strip()
+            choice = input(
+                "\nSelect topic (number or B): "
+            ).strip()
 
             if choice.lower() == "b":
                 return
 
             try:
-                idx = int(choice) - 1
-                if 0 <= idx < len(categories):
-                    self._display_topic(categories[idx])
+                index = int(choice) - 1
+
+                if 0 <= index < len(categories):
+                    self._display_topic(categories[index])
                 else:
                     print(fmt.error("Invalid selection"))
                     input("Press Enter to continue...")
@@ -187,18 +208,20 @@ class LearnMode:
 
         try:
             stats = self.db.get_category_stats(category)
+
             if stats and stats["attempts"] > 0:
-                rate = stats["success_rate"]
-                pct = int(rate * 100)
+                percentage = int(stats["success_rate"] * 100)
                 attempts = stats["attempts"]
-                return f" {fmt.dim(f'({pct}% in {attempts} attempts)')}"
+                return (
+                    f" {fmt.dim(f'({percentage}% in {attempts} attempts)')}"
+                )
         except Exception:
             pass
 
         return ""
 
     def _show_study_metadata(self, category, topic):
-        """Display the study mapping attached to a learning topic."""
+        """Display study metadata."""
         metadata = ContentRegistry.get_study_metadata(category) or topic
 
         print(fmt.bold("STUDY MAP:"))
@@ -206,6 +229,7 @@ class LearnMode:
 
         domain = metadata.get("domain")
         domain_name = metadata.get("domain_name")
+
         if domain and domain_name:
             print(f"  Exam domain: {domain} - {domain_name}")
         elif domain:
@@ -217,9 +241,13 @@ class LearnMode:
             for source in sources:
                 print(f"    - {source}")
 
-        sander_chapter = metadata.get("sander_chapter")
-        if sander_chapter:
-            print(f"  Sander van Vugt chapter: {sander_chapter}")
+        chapters = metadata.get("sander_chapters", [])
+        chapter_titles = metadata.get("sander_chapter_titles", [])
+
+        if chapters:
+            print("  Sander van Vugt chapters:")
+            for chapter, title in zip(chapters, chapter_titles):
+                print(f"    - Chapter {chapter}: {title}")
 
         objectives = metadata.get("official_objectives", [])
         if objectives:
@@ -229,9 +257,26 @@ class LearnMode:
 
         print()
 
+    @staticmethod
+    def _mark_topic_studied(category):
+        """Persist chapters and objectives for the completed topic."""
+        try:
+            get_study_progress().mark_category_studied(category)
+            logger.info(
+                "Study progress recorded for category: %s",
+                category,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Could not record study progress for %s: %s",
+                category,
+                exc,
+            )
+
     def _display_topic(self, category):
         """Display learning content for a topic."""
         topic = ContentRegistry.get_topic(category)
+
         if not topic:
             print(fmt.error(f"No content found for '{category}'"))
             input("Press Enter to continue...")
@@ -243,56 +288,62 @@ class LearnMode:
 
         self._show_study_metadata(category, topic)
 
-        # Explanation
         print(fmt.bold("CONCEPT OVERVIEW:"))
         print(topic["explanation"].strip())
         print()
 
-        # Commands
         print(fmt.bold("ESSENTIAL COMMANDS:"))
         print("=" * 70)
 
-        for cmd in topic["commands"]:
+        for command in topic["commands"]:
             print()
-            print(fmt.success(f"  {cmd['name']}"))
+            print(fmt.success(f"  {command['name']}"))
             print()
             print(fmt.bold("  Syntax:"))
-            print(f"    {fmt.info(cmd['syntax'])}")
+            print(f"    {fmt.info(command['syntax'])}")
             print()
             print(fmt.bold("  Example:"))
 
-            for line in cmd["example"].split("\n"):
+            for line in command["example"].split("\n"):
                 print(f"    $ {line}")
 
             print()
             print(fmt.bold("  Flags:"))
 
-            for flag, description in cmd["flags"].items():
-                print(f"    {fmt.warning(flag):20} -> {description}")
+            for flag, description in command["flags"].items():
+                print(
+                    f"    {fmt.warning(flag):20} -> {description}"
+                )
 
             print()
 
-        # Common Mistakes
         print("=" * 70)
         print(fmt.bold("COMMON MISTAKES:"))
 
-        for i, mistake in enumerate(topic["common_mistakes"], 1):
-            print(f"  {i}. {fmt.error('X')} {mistake}")
+        for index, mistake in enumerate(
+            topic["common_mistakes"],
+            1,
+        ):
+            print(f"  {index}. {fmt.error('X')} {mistake}")
 
         print()
-
-        # Exam Tricks
         print(fmt.bold("EXAM TIPS:"))
 
-        for i, trick in enumerate(topic["exam_tricks"], 1):
-            print(f"  {i}. {fmt.warning('!')} {trick}")
+        for index, trick in enumerate(topic["exam_tricks"], 1):
+            print(f"  {index}. {fmt.warning('!')} {trick}")
+
+        # The topic was fully displayed, so record it as studied.
+        self._mark_topic_studied(category)
 
         print()
-
-        # Navigation
         print("=" * 70)
+
         choice = (
-            input("\n[P] Practice this topic  [B] Back to topics  [Q] Main menu: ")
+            input(
+                "\n[P] Practice this topic  "
+                "[B] Back to topics  "
+                "[Q] Main menu: "
+            )
             .strip()
             .lower()
         )
@@ -308,11 +359,19 @@ class LearnMode:
             from tasks.registry import TaskRegistry
 
             TaskRegistry.initialize()
-            tasks = TaskRegistry.get_practice_tasks(category, "exam", 3)
+
+            tasks = TaskRegistry.get_practice_tasks(
+                category,
+                "exam",
+                3,
+            )
 
             if not tasks:
-                # Fall back to any difficulty
-                tasks = TaskRegistry.get_practice_tasks(category, None, 3)
+                tasks = TaskRegistry.get_practice_tasks(
+                    category,
+                    None,
+                    3,
+                )
 
             if not tasks:
                 print(
@@ -342,29 +401,39 @@ class LearnMode:
             )
 
             try:
-                for i, task in enumerate(tasks, 1):
-                    session._run_practice_task(task, i, len(tasks))
+                for index, task in enumerate(tasks, 1):
+                    session._run_practice_task(
+                        task,
+                        index,
+                        len(tasks),
+                    )
             finally:
                 task_gui.close_panel(session.panel)
 
-        except ImportError as e:
-            logger.warning(f"Could not launch practice: {e}")
+        except ImportError as exc:
+            logger.warning(
+                "Could not launch practice: %s",
+                exc,
+            )
             print(fmt.warning("Practice mode not available."))
             input("Press Enter to continue...")
 
-        except Exception as e:
-            logger.error(f"Practice error: {e}")
-            print(fmt.error(f"Error launching practice: {e}"))
+        except Exception as exc:
+            logger.error("Practice error: %s", exc)
+            print(fmt.error(f"Error launching practice: {exc}"))
             input("Press Enter to continue...")
 
 
-def run_learn_mode(category=None, gui_port=None, gui_bind="0.0.0.0"):
-    """Run learn mode (convenience function).
-
-    Args:
-        category: Optional category to jump directly to.
-    """
-    mode = LearnMode(gui_port=gui_port, gui_bind=gui_bind)
+def run_learn_mode(
+    category=None,
+    gui_port=None,
+    gui_bind="0.0.0.0",
+):
+    """Run learn mode."""
+    mode = LearnMode(
+        gui_port=gui_port,
+        gui_bind=gui_bind,
+    )
 
     if category:
         mode._display_topic(category)

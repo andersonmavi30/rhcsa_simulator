@@ -21,6 +21,38 @@ def mock_subprocess():
 class TestExamGeneration:
     """Test exam task generation."""
 
+    def test_progressive_flag_reaches_exam_generator(
+        self,
+        initialized_registry,
+    ):
+        generated_tasks = [
+            MagicMock(
+                id="progressive-task",
+                category="lvm",
+                exam_domain=4,
+                points=10,
+                disk_slots=0,
+            )
+        ]
+
+        with (
+            patch(
+                "core.exam.TaskRegistry.generate_exam",
+                return_value=generated_tasks,
+            ) as mock_generate,
+            patch("builtins.input", return_value="y"),
+            patch("core.exam.fmt"),
+        ):
+            session = ExamSession(
+                task_count=1,
+                timer_enabled=False,
+                progressive=True,
+            )
+            session.start()
+
+        assert session.tasks == generated_tasks
+        assert mock_generate.call_args.kwargs["progressive"] is True
+
     def test_generates_correct_count(self, initialized_registry):
         session = ExamSession(task_count=6, timer_enabled=False)
         with patch("builtins.input", return_value="y"), \

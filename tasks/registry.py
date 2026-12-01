@@ -428,7 +428,7 @@ class TaskRegistry:
         )
 
     @classmethod
-    def generate_exam(cls, count=12, disk_budget=None):
+    def generate_exam(cls, count=12, disk_budget=None, progressive=False):
         """
         Generate a balanced exam across all 8 domains.
 
@@ -437,6 +437,18 @@ class TaskRegistry:
         """
         tasks = []
         exclude_ids = []
+
+        if progressive:
+            from config.study_mapping import get_categories_for_chapters
+            from core.study_progress import get_study_progress
+
+            chapters = get_study_progress().get_studied_chapters()
+            unlocked = set(get_categories_for_chapters(chapters))
+            progressive_categories = [
+                category for category in cls._tasks if category in unlocked
+            ]
+            if not progressive_categories:
+                return []
 
         if disk_budget is None:
             try:
@@ -530,6 +542,7 @@ class TaskRegistry:
                 category
                 for category in domain_categories
                 if category in cls._tasks
+                and (not progressive or category in unlocked)
             ]
 
             if not available_categories:
@@ -580,10 +593,17 @@ class TaskRegistry:
         while len(tasks) < count and guard < count * 20:
             guard += 1
 
-            task = cls.get_random_task(
-                difficulty="exam",
-                mode="exam",
-            )
+            if progressive:
+                task = cls.get_random_task(
+                    category=random.choice(progressive_categories),
+                    difficulty="exam",
+                    mode="exam",
+                )
+            else:
+                task = cls.get_random_task(
+                    difficulty="exam",
+                    mode="exam",
+                )
 
             if not exam_eligible(task):
                 task = None

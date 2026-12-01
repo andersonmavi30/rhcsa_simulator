@@ -47,7 +47,9 @@ class ExamSession:
         gui_port=None,
         gui_bind="0.0.0.0",
         context=None,
+        progressive=False,
     ):
+        self.progressive = progressive
         self.task_count = task_count or settings.DEFAULT_EXAM_TASKS
 
         # Task panel — the exam shows its questions in a window beside the
@@ -102,6 +104,15 @@ class ExamSession:
         from utils import helpers
         from core import task_env
 
+        if self.progressive:
+            from config.study_mapping import get_categories_for_chapters
+            from core.study_progress import get_study_progress
+
+            chapters = get_study_progress().get_studied_chapters()
+            if not get_categories_for_chapters(chapters):
+                print("Study a mapped topic in Learn before starting a progressive exam.")
+                return None
+
         # Start from a clean box.
         task_env.session_reset()
 
@@ -119,6 +130,7 @@ class ExamSession:
         self.tasks = TaskRegistry.generate_exam(
             self.task_count,
             disk_budget=disk_budget,
+            progressive=self.progressive,
         )
 
         if not self.tasks:
@@ -1107,7 +1119,7 @@ def _wait_for_submit(session):
         raise raised["exc"]
 
 
-def run_exam_mode(gui_port=None, gui_bind="0.0.0.0"):
+def run_exam_mode(gui_port=None, gui_bind="0.0.0.0", progressive=False):
     """Run exam mode (convenience function)."""
     task_count = _select_exam_task_count()
     reboot_sim = _select_reboot_simulation()
@@ -1117,6 +1129,7 @@ def run_exam_mode(gui_port=None, gui_bind="0.0.0.0"):
         reboot_simulation=reboot_sim,
         gui_port=gui_port,
         gui_bind=gui_bind,
+        progressive=progressive,
     )
     session.start()
 

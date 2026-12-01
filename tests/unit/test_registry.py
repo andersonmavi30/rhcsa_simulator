@@ -86,6 +86,45 @@ class TestGetRandomTask:
 class TestGenerateExam:
     """Test balanced exam generation."""
 
+    def test_progressive_exam_requires_studied_chapters(
+        self,
+        initialized_registry,
+    ):
+        with patch(
+            "core.study_progress.get_study_progress"
+        ) as mock_progress:
+            mock_progress.return_value.get_studied_chapters.return_value = []
+
+            tasks = initialized_registry.generate_exam(
+                6,
+                progressive=True,
+            )
+
+        assert tasks == []
+
+    def test_progressive_exam_uses_unlocked_categories(
+        self,
+        initialized_registry,
+    ):
+        with (
+            patch(
+                "core.study_progress.get_study_progress"
+            ) as mock_progress,
+            patch(
+                "config.study_mapping.get_categories_for_chapters",
+                return_value=("lvm",),
+            ),
+        ):
+            mock_progress.return_value.get_studied_chapters.return_value = [1]
+
+            tasks = initialized_registry.generate_exam(
+                6,
+                progressive=True,
+            )
+
+        assert tasks
+        assert {task.category for task in tasks} == {"lvm"}
+
     def test_generate_exam_returns_correct_count(self, initialized_registry):
         tasks = initialized_registry.generate_exam(12)
         assert len(tasks) == 12
