@@ -1,18 +1,24 @@
 """
-Content Registry for RHCSA Simulator v4.0.0
-Loads domain-based learning content modules aligned with EX200 v10 exam objectives.
+Content Registry for RHCSA Simulator v4.0.0.
+
+Loads domain-based learning content and enriches every topic with:
+- official exam metadata
+- Sander van Vugt chapter metadata
+- progressive-study metadata
 """
 
 import importlib
 import logging
 
 from config.exam_objectives import get_objectives
+from config.study_mapping import (
+    get_study_metadata as get_mapping_metadata,
+)
 
 
 logger = logging.getLogger(__name__)
 
 
-# Domain module mapping
 _DOMAIN_MODULES = {
     1: "core.content.domain_1_software",
     2: "core.content.domain_2_boot",
@@ -27,25 +33,22 @@ _DOMAIN_MODULES = {
 
 
 class ContentRegistry:
-    """Central registry for all learning content, organized by exam domain."""
+    """Central registry for learning content by exam domain."""
 
     _content = {}
     _initialized = False
 
     @classmethod
     def _enrich_topic(cls, category, topic, domain_num):
-        """
-        Add common study metadata without replacing topic-specific content.
-
-        Existing domain files remain focused on educational material. This
-        method adds the metadata needed by Learn, Practice and Study Tracker.
-        """
+        """Add common study metadata without replacing topic content."""
         if not isinstance(topic, dict):
             return topic
 
         objectives = get_objectives().get(domain_num, {})
+        study_map = get_mapping_metadata(category)
 
         enriched = dict(topic)
+
         enriched.setdefault("study_id", category)
         enriched.setdefault("domain", domain_num)
         enriched.setdefault(
@@ -63,7 +66,39 @@ class ContentRegistry:
                 "sander_van_vugt",
             ],
         )
-        enriched.setdefault("sander_chapter", None)
+
+        chapters = list(study_map.get("sander_chapters", []))
+
+        # Compatibility with the previous singular field.
+        enriched.setdefault(
+            "sander_chapter",
+            chapters[0] if chapters else None,
+        )
+        enriched.setdefault(
+            "sander_chapters",
+            chapters,
+        )
+        enriched.setdefault(
+            "sander_chapter_titles",
+            list(study_map.get("sander_chapter_titles", [])),
+        )
+        enriched.setdefault(
+            "study_objectives",
+            list(study_map.get("study_objectives", [])),
+        )
+        enriched.setdefault(
+            "study_objective_labels",
+            list(study_map.get("study_objective_labels", [])),
+        )
+        enriched.setdefault(
+            "progressive_exam_supported",
+            bool(
+                study_map.get(
+                    "progressive_exam_supported",
+                    False,
+                )
+            ),
+        )
 
         return enriched
 
@@ -75,8 +110,8 @@ class ContentRegistry:
 
         for domain_num, module_path in _DOMAIN_MODULES.items():
             try:
-                mod = importlib.import_module(module_path)
-                content = getattr(mod, "CONTENT", {})
+                module = importlib.import_module(module_path)
+                content = getattr(module, "CONTENT", {})
 
                 for category, topic in content.items():
                     cls._content[category] = cls._enrich_topic(
@@ -86,22 +121,27 @@ class ContentRegistry:
                     )
 
                 logger.debug(
-                    f"Loaded domain {domain_num}: "
-                    f"{len(content)} categories"
+                    "Loaded domain %s: %s categories",
+                    domain_num,
+                    len(content),
                 )
             except ImportError as exc:
                 logger.warning(
-                    f"Could not load {module_path}: {exc}"
+                    "Could not load %s: %s",
+                    module_path,
+                    exc,
                 )
             except Exception as exc:
                 logger.error(
-                    f"Error loading {module_path}: {exc}"
+                    "Error loading %s: %s",
+                    module_path,
+                    exc,
                 )
 
         cls._initialized = True
         logger.info(
-            f"ContentRegistry initialized: "
-            f"{len(cls._content)} categories"
+            "ContentRegistry initialized: %s categories",
+            len(cls._content),
         )
 
     @classmethod
@@ -118,7 +158,7 @@ class ContentRegistry:
 
     @classmethod
     def get_categories_for_domain(cls, domain_number):
-        """Get category keys belonging to a specific domain."""
+        """Get categories belonging to an exam domain."""
         cls.initialize()
 
         objectives = get_objectives()
@@ -132,7 +172,7 @@ class ContentRegistry:
 
     @classmethod
     def get_domain_content(cls, domain_number):
-        """Get all content dicts for a domain, keyed by category."""
+        """Get all content dictionaries for a domain."""
         cls.initialize()
 
         categories = cls.get_categories_for_domain(domain_number)
@@ -144,9 +184,7 @@ class ContentRegistry:
 
     @classmethod
     def get_study_metadata(cls, category):
-        """
-        Return only the common study metadata for a category.
-        """
+        """Return normalized study metadata for a category."""
         topic = cls.get_topic(category)
 
         if not topic:
@@ -163,4 +201,19 @@ class ContentRegistry:
                 topic.get("content_sources", [])
             ),
             "sander_chapter": topic.get("sander_chapter"),
+            "sander_chapters": list(
+                topic.get("sander_chapters", [])
+            ),
+            "sander_chapter_titles": list(
+                topic.get("sander_chapter_titles", [])
+            ),
+            "study_objectives": list(
+                topic.get("study_objectives", [])
+            ),
+            "study_objective_labels": list(
+                topic.get("study_objective_labels", [])
+            ),
+            "progressive_exam_supported": bool(
+                topic.get("progressive_exam_supported", False)
+            ),
         }
