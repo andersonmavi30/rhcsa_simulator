@@ -306,8 +306,9 @@ class PracticeSession:
             buf = io.StringIO()
 
             with redirect_stdout(buf):
+                mode_label = self.context.mode.capitalize()
                 print(
-                    f"Practice Task {current}/{total}"
+                    f"{mode_label} Task {current}/{total}"
                     + (f" (Attempt {attempt})" if attempt > 1 else "")
                 )
                 print("=" * 60)
@@ -426,7 +427,7 @@ class PracticeSession:
                 score=result.score,
                 max_score=result.max_score,
                 passed=result.passed,
-                mode="practice",
+                mode=self.context.mode,
             )
 
             if not result.passed:

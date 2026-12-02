@@ -393,6 +393,16 @@ class TaskRegistry:
         else:
             available_categories = cls.categories_in_scope()
 
+            if mode is not None:
+                available_categories = [
+                    category
+                    for category in available_categories
+                    if any(
+                        cls._mode_allows(task_class, mode)
+                        for task_class in cls._tasks.get(category, [])
+                    )
+                ]
+
         if not available_categories:
             return []
 

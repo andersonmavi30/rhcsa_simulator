@@ -36,15 +36,16 @@ class MenuSystem:
             fmt.print_menu_option(1, "Learn Mode", "Domain-based study with SM-2 indicators")
             fmt.print_menu_option(2, "Practice Mode", "Category-focused with retry & hints")
             fmt.print_menu_option(3, "Adaptive Mode", "SM-2 driven weak-area practice")
+            fmt.print_menu_option(4, "Challenge Mode", "Original transfer and troubleshooting scenarios")
             fmt.print_menu_option('R', "Boot Rescue Lab", "Recover root on the linked 2nd machine")
             print()
 
             # Progress section
             print(fmt.bold("PROGRESS"))
-            fmt.print_menu_option(4, "Dashboard", "Stats, history & weak areas")
-            fmt.print_menu_option(5, "Export Report", "Generate progress report")
-            fmt.print_menu_option(6, "Result History", "Drill into past exam results task by task")
-            fmt.print_menu_option(7, "Progress Snapshot", "Backup/restore history via a code; prune entries")
+            fmt.print_menu_option(5, "Dashboard", "Stats, history & weak areas")
+            fmt.print_menu_option(6, "Export Report", "Generate progress report")
+            fmt.print_menu_option(7, "Result History", "Drill into past exam results task by task")
+            fmt.print_menu_option(8, "Progress Snapshot", "Backup/restore history via a code; prune entries")
             print()
 
             # Footer
@@ -67,12 +68,14 @@ class MenuSystem:
             elif choice == 'r':
                 return 'boot_rescue'
             elif choice == '4':
-                return 'dashboard'
+                return 'challenge'
             elif choice == '5':
-                return 'export'
+                return 'dashboard'
             elif choice == '6':
-                return 'history'
+                return 'export'
             elif choice == '7':
+                return 'history'
+            elif choice == '8':
                 return 'snapshot'
             elif choice == 's':
                 return 'setup'

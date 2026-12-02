@@ -19,7 +19,7 @@ def _args(**overrides):
     truthy attribute)."""
     defaults = dict(
         list_categories=False, quick=None, exam=False, learn=None,
-        practice=None, adaptive=False,
+        practice=None, adaptive=False, challenge=False, progressive=False,
         export_code=False, import_code=None, import_mode='replace',
         # Real values, not MagicMocks: main() feeds these to
         # settings.set_exam_version() and the task panel, both of which
@@ -93,6 +93,26 @@ class TestCLIDispatch:
             )
             main()
             mock_exam.assert_called_once()
+
+    def test_challenge_flag_calls_run_challenge_mode(self):
+        from rhcsa_simulator import main
+
+        with (
+            patch("rhcsa_simulator.parse_args") as mock_args,
+            patch("utils.helpers.require_root"),
+            patch("core.challenge.run_challenge_mode") as mock_challenge,
+        ):
+            mock_args.return_value = _args(
+                list_categories=False,
+                quick=None,
+                exam=False,
+                learn=None,
+                practice=None,
+                adaptive=False,
+                challenge=True,
+            )
+            main()
+            mock_challenge.assert_called_once()
 
     def test_adaptive_flag_calls_run_adaptive_mode(self):
         from rhcsa_simulator import main
