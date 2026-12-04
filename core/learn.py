@@ -8,6 +8,7 @@ import logging
 from utils import formatters as fmt
 from core.content import ContentRegistry
 from core.study_progress import get_study_progress
+from core.session_context import SessionContext
 from config.exam_objectives import get_objectives
 
 
@@ -17,8 +18,9 @@ logger = logging.getLogger(__name__)
 class LearnMode:
     """Domain-based learn mode with SM-2 indicators and practice integration."""
 
-    def __init__(self, gui_port=None, gui_bind="0.0.0.0"):
+    def __init__(self, gui_port=None, gui_bind="0.0.0.0", context=None):
         self._db = None
+        self.context = context or SessionContext(mode="learn")
         self.gui_port = gui_port
         self.gui_bind = gui_bind
 
@@ -256,6 +258,7 @@ class LearnMode:
                 print(f"    - {objective}")
 
         print()
+        return metadata
 
     @staticmethod
     def _mark_topic_studied(category):
@@ -286,7 +289,13 @@ class LearnMode:
         fmt.print_header(f"LEARN: {topic['name']}")
         print()
 
+        metadata = ContentRegistry.get_study_metadata(category) or topic
         self._show_study_metadata(category, topic)
+        self.context.start_task(
+            task_id=f"learn:{category}",
+            category=category,
+            task_source="learn_content",
+        )
 
         print(fmt.bold("CONCEPT OVERVIEW:"))
         print(topic["explanation"].strip())
@@ -334,6 +343,17 @@ class LearnMode:
 
         # The topic was fully displayed, so record it as studied.
         self._mark_topic_studied(category)
+
+        for chapter in metadata.get("sander_chapters", []):
+            self.context.unlock_chapter(chapter)
+        for objective in metadata.get("study_objectives", []):
+            self.context.mark_objective_studied(objective)
+
+        self.context.finish_task(
+            passed=True,
+            score=1,
+            max_score=1,
+        )
 
         print()
         print("=" * 70)
@@ -435,7 +455,10 @@ def run_learn_mode(
         gui_bind=gui_bind,
     )
 
-    if category:
-        mode._display_topic(category)
-    else:
-        mode.start()
+    try:
+        if category:
+            mode._display_topic(category)
+        else:
+            mode.start()
+    finally:
+        mode.context.finish_session()

@@ -35,3 +35,10 @@ def test_display_topic_records_chapter_and_objective(tmp_path, monkeypatch):
         ("chapter", "3", category, 1),
         ("objective", "sample_objective", category, 1),
     ]
+
+    assert mode.context.mode == "learn"
+    assert len(mode.context.task_history) == 1
+    assert mode.context.task_history[0]["task_id"] == (
+        f"learn:{category}"
+    )
+    assert mode.context.task_history[0]["result"]["passed"] is True
