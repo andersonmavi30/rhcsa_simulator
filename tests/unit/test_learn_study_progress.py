@@ -16,6 +16,14 @@ def test_display_topic_records_chapter_and_objective(tmp_path, monkeypatch):
 
     monkeypatch.setattr(study_progress.settings, "DB_PATH", db_path)
     monkeypatch.setattr(learn.ContentRegistry, "get_topic", {category: topic}.__getitem__)
+    monkeypatch.setattr(
+        learn.ContentRegistry,
+        "get_study_metadata",
+        lambda _: {
+            "sander_chapters": [3],
+            "study_objectives": ["sample_objective"],
+        },
+    )
     monkeypatch.setattr(study_progress, "get_chapters_for_category", {category: [3]}.__getitem__)
     monkeypatch.setattr(study_progress, "get_objectives_for_category", {category: ["sample_objective"]}.__getitem__)
 
@@ -42,3 +50,5 @@ def test_display_topic_records_chapter_and_objective(tmp_path, monkeypatch):
         f"learn:{category}"
     )
     assert mode.context.task_history[0]["result"]["passed"] is True
+    assert mode.context.unlocked_chapters == [3]
+    assert mode.context.studied_objectives == ["sample_objective"]

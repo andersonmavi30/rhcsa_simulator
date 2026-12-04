@@ -184,3 +184,15 @@ def test_podman_required_only_for_v9():
     # Shared requirements survive in both.
     assert 'httpd' in preflight.required_packages(9)
     assert 'httpd' in preflight.required_packages(10)
+
+
+@pytest.mark.parametrize("version", [9, 10])
+def test_generated_exam_excludes_reboot_tasks(version):
+    settings.set_exam_version(version)
+    tasks = TaskRegistry.generate_exam(20, disk_budget=4)
+
+    assert tasks
+    assert all(
+        getattr(task, "requires_reboot", False) is False
+        for task in tasks
+    )
