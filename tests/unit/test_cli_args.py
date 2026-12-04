@@ -64,3 +64,14 @@ def test_bind_can_be_restricted():
 def test_port_must_be_numeric():
     with pytest.raises(SystemExit):
         parse('--exam', '--gui', 'eight-thousand')
+
+
+def test_challenge_flag_is_available():
+    args = parse('--challenge')
+
+    assert args.challenge is True
+
+
+def test_progressive_exam_is_opt_in():
+    assert parse('--exam').progressive is False
+    assert parse('--exam', '--progressive').progressive is True
