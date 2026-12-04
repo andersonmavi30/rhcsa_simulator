@@ -341,3 +341,38 @@ class TestPersistenceFailures:
         assert len(failures) >= 1
         assert failures[0]["task_id"] == "task-fstab-001"
         assert failures[0]["failures"] == 3
+
+
+def test_practice_history_preserves_operational_mode(tmp_db):
+    tmp_db.save_practice_attempt(
+        "adaptive_001",
+        "lvm",
+        "exam",
+        4,
+        8,
+        10,
+        passed=True,
+        mode="adaptive",
+    )
+    tmp_db.save_practice_attempt(
+        "challenge_001",
+        "services",
+        "challenge",
+        6,
+        12,
+        15,
+        passed=True,
+        mode="challenge",
+    )
+
+    import sqlite3
+
+    with sqlite3.connect(tmp_db.db_path) as conn:
+        rows = conn.execute(
+            "SELECT task_id, mode FROM practice_history ORDER BY id"
+        ).fetchall()
+
+    assert rows == [
+        ("adaptive_001", "adaptive"),
+        ("challenge_001", "challenge"),
+    ]
