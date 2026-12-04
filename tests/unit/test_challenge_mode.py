@@ -49,3 +49,60 @@ def test_official_tasks_are_excluded_from_challenge():
         getattr(task_class, "challenge_only", False) is True
         for task_class in classes
     )
+
+
+def test_challenge_session_uses_shared_lab_lifecycle(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from core.challenge import ChallengeSession
+
+    task = MagicMock(
+        id="challenge_lifecycle_001",
+        category="services",
+        challenge_only=True,
+    )
+
+    calls = []
+    panel = object()
+
+    monkeypatch.setattr(
+        "utils.helpers.select_task_count",
+        lambda default=5: 1,
+    )
+    monkeypatch.setattr(
+        TaskRegistry,
+        "get_challenge_tasks",
+        lambda count=None: [task],
+    )
+    monkeypatch.setattr(
+        "core.task_env.prepare_session",
+        lambda tasks: calls.append(("prepare_session", tasks)),
+    )
+    monkeypatch.setattr(
+        "core.task_env.session_teardown",
+        lambda tasks: calls.append(("session_teardown", tasks)),
+    )
+    monkeypatch.setattr(
+        "core.task_gui.open_panel",
+        lambda *args: panel,
+    )
+    monkeypatch.setattr(
+        "core.task_gui.close_panel",
+        lambda received: calls.append(("close_panel", received)),
+    )
+
+    session = ChallengeSession()
+    monkeypatch.setattr(
+        session,
+        "_run_practice_task",
+        lambda received, current, total: calls.append(
+            ("run_task", received, current, total)
+        ),
+    )
+
+    session.start()
+
+    assert calls[0] == ("prepare_session", [task])
+    assert calls[1] == ("run_task", task, 1, 1)
+    assert calls[2] == ("session_teardown", [task])
+    assert calls[3] == ("close_panel", panel)
