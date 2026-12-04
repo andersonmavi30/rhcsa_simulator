@@ -148,6 +148,22 @@ class TestCLIDispatch:
             main()
             mock_learn.assert_called_once()
 
+    def test_learn_invalid_category(self, initialized_registry, capsys):
+        from rhcsa_simulator import main
+
+        with (
+            patch("rhcsa_simulator.parse_args") as mock_args,
+            patch("utils.helpers.require_root"),
+        ):
+            mock_args.return_value = _args(
+                learn="nonexistent",
+            )
+
+            result = main()
+
+        assert result == 1
+        assert "Unknown category" in capsys.readouterr().out
+
     def test_practice_valid_category(self, initialized_registry):
         from rhcsa_simulator import main
 
