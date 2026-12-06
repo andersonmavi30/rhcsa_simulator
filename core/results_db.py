@@ -92,6 +92,51 @@ class ResultsDB:
                     repetitions INTEGER DEFAULT 0
                 );
 
+
+                CREATE TABLE IF NOT EXISTS study_sessions (
+                    session_id TEXT PRIMARY KEY,
+                    mode TEXT NOT NULL,
+                    variant TEXT,
+                    started_at TEXT NOT NULL,
+                    finished_at TEXT,
+                    duration_seconds INTEGER,
+                    created_at TEXT DEFAULT (datetime('now'))
+                );
+
+                CREATE TABLE IF NOT EXISTS study_task_evidence (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT NOT NULL,
+                    task_id TEXT NOT NULL,
+                    mode TEXT NOT NULL,
+                    category TEXT,
+                    domain INTEGER,
+                    chapter TEXT,
+                    objective TEXT,
+                    task_source TEXT,
+                    started_at TEXT,
+                    finished_at TEXT,
+                    elapsed_seconds INTEGER,
+                    attempts INTEGER DEFAULT 0,
+                    hints_used INTEGER DEFAULT 0,
+                    passed INTEGER NOT NULL,
+                    score INTEGER,
+                    max_score INTEGER,
+                    attempt_log_json TEXT,
+                    hint_events_json TEXT,
+                    created_at TEXT DEFAULT (datetime('now')),
+                    FOREIGN KEY (session_id)
+                        REFERENCES study_sessions(session_id)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_study_sessions_mode
+                    ON study_sessions(mode);
+
+                CREATE INDEX IF NOT EXISTS idx_study_task_session
+                    ON study_task_evidence(session_id);
+
+                CREATE INDEX IF NOT EXISTS idx_study_task_category
+                    ON study_task_evidence(category);
+
                 CREATE INDEX IF NOT EXISTS idx_task_results_exam
                     ON task_results(exam_id);
                 CREATE INDEX IF NOT EXISTS idx_task_results_category
@@ -110,6 +155,150 @@ class ResultsDB:
                     conn.commit()
                 except sqlite3.OperationalError:
                     pass  # column already exists
+        finally:
+            conn.close()
+
+
+    def save_study_session(
+        self,
+        session_id,
+        mode,
+        variant=None,
+        started_at=None,
+        finished_at=None,
+        duration_seconds=None,
+    ):
+        """Persist one Study Tracker session."""
+        conn = self._get_conn()
+        try:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO study_sessions
+                (session_id, mode, variant, started_at, finished_at,
+                 duration_seconds)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    session_id,
+                    mode,
+                    variant,
+                    started_at,
+                    finished_at,
+                    duration_seconds,
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def get_study_sessions(self, limit=None):
+        """Return persisted Study Tracker sessions."""
+        conn = self._get_conn()
+        try:
+            query = (
+                "SELECT * FROM study_sessions "
+                "ORDER BY created_at DESC"
+            )
+            params = ()
+
+            if limit is not None:
+                query += " LIMIT ?"
+                params = (int(limit),)
+
+            rows = conn.execute(query, params).fetchall()
+            return [dict(row) for row in rows]
+        finally:
+            conn.close()
+
+    def save_task_evidence(
+        self,
+        session_id,
+        task_id,
+        mode,
+        category=None,
+        domain=None,
+        chapter=None,
+        objective=None,
+        task_source=None,
+        started_at=None,
+        finished_at=None,
+        elapsed_seconds=None,
+        attempts=0,
+        hints_used=0,
+        passed=False,
+        score=None,
+        max_score=None,
+        attempt_log=None,
+        hint_events=None,
+    ):
+        """Persist detailed evidence for one completed task."""
+        conn = self._get_conn()
+        try:
+            conn.execute(
+                """
+                INSERT INTO study_task_evidence
+                (session_id, task_id, mode, category, domain, chapter,
+                 objective, task_source, started_at, finished_at,
+                 elapsed_seconds, attempts, hints_used, passed, score,
+                 max_score, attempt_log_json, hint_events_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    session_id,
+                    task_id,
+                    mode,
+                    category,
+                    domain,
+                    chapter,
+                    objective,
+                    task_source,
+                    started_at,
+                    finished_at,
+                    elapsed_seconds,
+                    attempts,
+                    hints_used,
+                    1 if passed else 0,
+                    score,
+                    max_score,
+                    json.dumps(attempt_log or []),
+                    json.dumps(hint_events or []),
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def get_task_evidence(self, session_id=None, task_id=None):
+        """Return detailed Study Tracker task evidence."""
+        conn = self._get_conn()
+        try:
+            query = "SELECT * FROM study_task_evidence WHERE 1=1"
+            params = []
+
+            if session_id is not None:
+                query += " AND session_id = ?"
+                params.append(session_id)
+
+            if task_id is not None:
+                query += " AND task_id = ?"
+                params.append(task_id)
+
+            query += " ORDER BY id ASC"
+
+            rows = conn.execute(query, params).fetchall()
+            result = []
+
+            for row in rows:
+                item = dict(row)
+                item["attempt_log"] = json.loads(
+                    item.pop("attempt_log_json") or "[]"
+                )
+                item["hint_events"] = json.loads(
+                    item.pop("hint_events_json") or "[]"
+                )
+                result.append(item)
+
+            return result
         finally:
             conn.close()
 
@@ -451,8 +640,25 @@ class ResultsDB:
                 "success_rate, last_attempt, spaced_repetition_due, "
                 "easiness_factor, interval_days, repetitions "
                 "FROM weak_areas").fetchall()]
-            return {'exams': exams, 'tasks': tasks,
-                    'practice': practice, 'weak': weak}
+            study_sessions = [dict(r) for r in conn.execute(
+                "SELECT session_id, mode, variant, started_at, finished_at, "
+                "duration_seconds, created_at "
+                "FROM study_sessions").fetchall()]
+            study_evidence = [dict(r) for r in conn.execute(
+                "SELECT session_id, task_id, mode, category, domain, chapter, "
+                "objective, task_source, started_at, finished_at, "
+                "elapsed_seconds, attempts, hints_used, passed, score, "
+                "max_score, attempt_log_json, hint_events_json, created_at "
+                "FROM study_task_evidence").fetchall()]
+
+            return {
+                'exams': exams,
+                'tasks': tasks,
+                'practice': practice,
+                'weak': weak,
+                'study_sessions': study_sessions,
+                'study_evidence': study_evidence,
+            }
         finally:
             conn.close()
 
@@ -460,7 +666,14 @@ class ResultsDB:
         """Insert progress from a dump_progress() dict. mode='replace' wipes
         existing history first; mode='merge' keeps it and skips duplicates.
         Returns a dict of how many rows were added per table."""
-        counts = {'exams': 0, 'tasks': 0, 'practice': 0, 'weak': 0}
+        counts = {
+            'exams': 0,
+            'tasks': 0,
+            'practice': 0,
+            'weak': 0,
+            'study_sessions': 0,
+            'study_evidence': 0,
+        }
         conn = self._get_conn()
         try:
             if mode == 'replace':
@@ -514,6 +727,82 @@ class ResultsDB:
                       p.get('passed'), p.get('persistence_passed'),
                       p.get('mode', 'practice'), p.get('created_at')))
                 counts['practice'] += 1
+
+            for session in data.get('study_sessions', []):
+                conn.execute(
+                    '''
+                    INSERT OR REPLACE INTO study_sessions
+                    (session_id, mode, variant, started_at, finished_at,
+                     duration_seconds, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ''',
+                    (
+                        session.get('session_id'),
+                        session.get('mode'),
+                        session.get('variant'),
+                        session.get('started_at'),
+                        session.get('finished_at'),
+                        session.get('duration_seconds'),
+                        session.get('created_at'),
+                    ),
+                )
+                counts['study_sessions'] += 1
+
+            for evidence in data.get('study_evidence', []):
+                if mode == 'merge' and conn.execute(
+                    '''
+                    SELECT 1
+                    FROM study_task_evidence
+                    WHERE session_id = ? AND task_id = ?
+                    LIMIT 1
+                    ''',
+                    (
+                        evidence.get('session_id'),
+                        evidence.get('task_id'),
+                    ),
+                ).fetchone():
+                    continue
+
+                conn.execute(
+                    '''
+                    INSERT INTO study_task_evidence
+                    (session_id, task_id, mode, category, domain, chapter,
+                     objective, task_source, started_at, finished_at,
+                     elapsed_seconds, attempts, hints_used, passed, score,
+                     max_score, attempt_log_json, hint_events_json,
+                     created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                            ?, ?, ?)
+                    ''',
+                    (
+                        evidence.get('session_id'),
+                        evidence.get('task_id'),
+                        evidence.get('mode'),
+                        evidence.get('category'),
+                        evidence.get('domain'),
+                        evidence.get('chapter'),
+                        evidence.get('objective'),
+                        evidence.get('task_source'),
+                        evidence.get('started_at'),
+                        evidence.get('finished_at'),
+                        evidence.get('elapsed_seconds'),
+                        evidence.get('attempts', 0),
+                        evidence.get('hints_used', 0),
+                        evidence.get('passed', 0),
+                        evidence.get('score'),
+                        evidence.get('max_score'),
+                        evidence.get(
+                            'attempt_log_json',
+                            '[]',
+                        ),
+                        evidence.get(
+                            'hint_events_json',
+                            '[]',
+                        ),
+                        evidence.get('created_at'),
+                    ),
+                )
+                counts['study_evidence'] += 1
 
             # SM-2 state is authoritative in the snapshot — take the imported row.
             for w in data.get('weak', []):
@@ -585,8 +874,14 @@ class ResultsDB:
         """Wipe every progress table (used before a full restore)."""
         conn = self._get_conn()
         try:
-            for t in ('task_results', 'exam_results',
-                      'practice_history', 'weak_areas'):
+            for t in (
+                'study_task_evidence',
+                'study_sessions',
+                'task_results',
+                'exam_results',
+                'practice_history',
+                'weak_areas',
+            ):
                 conn.execute(f"DELETE FROM {t}")
             conn.commit()
         finally:

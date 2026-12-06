@@ -3,6 +3,8 @@ Tests for core.results_db - SQLite backend with SM-2 spaced repetition.
 """
 
 import pytest
+
+from core.results_db import ResultsDB
 from datetime import datetime, timedelta
 
 
@@ -376,3 +378,149 @@ def test_practice_history_preserves_operational_mode(tmp_db):
         ("adaptive_001", "adaptive"),
         ("challenge_001", "challenge"),
     ]
+
+class TestStudyActivity:
+
+    def test_save_and_read_study_session(self, tmp_path):
+        db = ResultsDB(db_path=str(tmp_path / "activity.db"))
+
+        db.save_study_session(
+            session_id="session-001",
+            mode="practice",
+            variant="quick_practice",
+            started_at="2026-12-06T10:00:00+00:00",
+            finished_at="2026-12-06T10:30:00+00:00",
+            duration_seconds=1800,
+        )
+
+        sessions = db.get_study_sessions()
+
+        assert len(sessions) == 1
+        assert sessions[0]["session_id"] == "session-001"
+        assert sessions[0]["mode"] == "practice"
+        assert sessions[0]["variant"] == "quick_practice"
+        assert sessions[0]["duration_seconds"] == 1800
+
+    def test_save_and_read_task_evidence(self, tmp_path):
+        db = ResultsDB(db_path=str(tmp_path / "activity.db"))
+
+        db.save_task_evidence(
+            session_id="session-001",
+            task_id="lvm_001",
+            mode="practice",
+            category="lvm",
+            domain=4,
+            chapter="Storage",
+            objective="Create LVM logical volumes",
+            task_source="official_rhcsa",
+            started_at="2026-12-06T10:00:00+00:00",
+            finished_at="2026-12-06T10:10:00+00:00",
+            elapsed_seconds=600,
+            attempts=2,
+            hints_used=1,
+            passed=True,
+            score=10,
+            max_score=10,
+            attempt_log=[
+                {"attempt": 1, "passed": False, "score": 4},
+                {"attempt": 2, "passed": True, "score": 10},
+            ],
+            hint_events=[
+                {"type": "syntax"},
+            ],
+        )
+
+        evidence = db.get_task_evidence("session-001")
+
+        assert len(evidence) == 1
+        assert evidence[0]["task_id"] == "lvm_001"
+        assert evidence[0]["chapter"] == "Storage"
+        assert evidence[0]["objective"] == "Create LVM logical volumes"
+        assert evidence[0]["attempts"] == 2
+        assert evidence[0]["hints_used"] == 1
+        assert evidence[0]["passed"] == 1
+        assert evidence[0]["attempt_log"][1]["score"] == 10
+        assert evidence[0]["hint_events"][0]["type"] == "syntax"
+
+
+class TestStudyActivityPersistence:
+
+    def test_dump_includes_study_activity(self, tmp_path):
+        db = ResultsDB(db_path=str(tmp_path / "activity.db"))
+
+        db.save_study_session(
+            session_id="session-001",
+            mode="challenge",
+            started_at="2026-12-06T10:00:00+00:00",
+        )
+        db.save_task_evidence(
+            session_id="session-001",
+            task_id="challenge_001",
+            mode="challenge",
+            category="services",
+            passed=False,
+            attempt_log=[{"attempt": 1, "passed": False}],
+            hint_events=[],
+        )
+
+        payload = db.dump_progress()
+
+        assert len(payload["study_sessions"]) == 1
+        assert len(payload["study_evidence"]) == 1
+        assert payload["study_sessions"][0]["session_id"] == "session-001"
+        assert payload["study_evidence"][0]["task_id"] == "challenge_001"
+
+    def test_clear_all_progress_removes_study_activity(self, tmp_path):
+        db = ResultsDB(db_path=str(tmp_path / "activity.db"))
+
+        db.save_study_session(
+            session_id="session-001",
+            mode="practice",
+            started_at="2026-12-06T10:00:00+00:00",
+        )
+        db.save_task_evidence(
+            session_id="session-001",
+            task_id="task_001",
+            mode="practice",
+            passed=True,
+        )
+
+        db.clear_all_progress()
+
+        assert db.get_study_sessions() == []
+        assert db.get_task_evidence() == []
+
+
+    def test_load_progress_restores_study_activity(self, tmp_path):
+        source = ResultsDB(db_path=str(tmp_path / "source.db"))
+
+        source.save_study_session(
+            session_id="session-001",
+            mode="adaptive",
+            started_at="2026-12-06T10:00:00+00:00",
+            finished_at="2026-12-06T10:20:00+00:00",
+            duration_seconds=1200,
+        )
+        source.save_task_evidence(
+            session_id="session-001",
+            task_id="adaptive_001",
+            mode="adaptive",
+            category="lvm",
+            passed=True,
+            score=10,
+            max_score=10,
+            attempt_log=[{"attempt": 1, "passed": True}],
+            hint_events=[{"type": "syntax"}],
+        )
+
+        payload = source.dump_progress()
+
+        target = ResultsDB(db_path=str(tmp_path / "target.db"))
+        target.load_progress(payload, mode="replace")
+
+        assert len(target.get_study_sessions()) == 1
+        evidence = target.get_task_evidence("session-001")
+        assert len(evidence) == 1
+        assert evidence[0]["task_id"] == "adaptive_001"
+        assert evidence[0]["attempt_log"][0]["passed"] is True
+        assert evidence[0]["hint_events"][0]["type"] == "syntax"
