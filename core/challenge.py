@@ -7,6 +7,7 @@ and combined objective solving.
 
 from core.practice import PracticeSession
 from core.session_context import SessionContext
+from core.results_db import get_results_db
 from tasks.registry import TaskRegistry
 from core import task_env
 from utils import formatters as fmt
@@ -83,6 +84,7 @@ class ChallengeSession(PracticeSession):
                 self.context.finish_task(passed=False)
 
             self.context.finish_session()
+            get_results_db().save_session_context(self.context)
             task_gui.close_panel(self.panel)
             self.panel = None
 

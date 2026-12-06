@@ -179,6 +179,7 @@ class PracticeSession:
                 self.context.finish_task(passed=False)
 
             self.context.finish_session()
+            get_results_db().save_session_context(self.context)
             task_gui.close_panel(self.panel)
             self.panel = None
 
@@ -371,6 +372,19 @@ class PracticeSession:
 
             validator = get_validator()
             result = validator.validate_task(task)
+            self.context.record_validation(
+                result,
+                fault_injected=getattr(task, "has_fault_injection", False),
+                scenario_type=(
+                    "challenge"
+                    if self.context.mode == "challenge"
+                    else (
+                        "troubleshooting"
+                        if getattr(task, "has_fault_injection", False)
+                        else None
+                    )
+                ),
+            )
             final_result = result
 
             self.context.record_attempt(

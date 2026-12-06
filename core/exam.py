@@ -561,6 +561,32 @@ class ExamSession:
                         "persistence_passed": persistence_passed,
                     }
                 )
+
+                evidence = record.setdefault("evidence", {})
+
+                if reboot_result is None:
+                    evidence["reboot"] = None
+                elif hasattr(reboot_result, "to_dict"):
+                    evidence["reboot"] = reboot_result.to_dict()
+                else:
+                    evidence["reboot"] = {
+                        "boot_success": getattr(
+                            reboot_result,
+                            "boot_success",
+                            False,
+                        ),
+                        "boot_blockers": getattr(
+                            reboot_result,
+                            "boot_blockers",
+                            [],
+                        ),
+                        "tasks_lost_points": getattr(
+                            reboot_result,
+                            "tasks_lost_points",
+                            [],
+                        ),
+                        "persistence_results": {},
+                    }
                 break
 
     def _close_context(self):
@@ -684,6 +710,20 @@ class ExamSession:
             )
 
             result = validator.validate_task(task)
+
+            self.context.record_validation(
+                result,
+                fault_injected=getattr(
+                    task,
+                    "has_fault_injection",
+                    False,
+                ),
+                scenario_type=(
+                    "troubleshooting"
+                    if getattr(task, "has_fault_injection", False)
+                    else None
+                ),
+            )
 
             self.context.record_attempt(
                 passed=result.passed,

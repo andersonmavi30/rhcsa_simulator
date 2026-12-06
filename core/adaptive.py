@@ -126,6 +126,7 @@ class AdaptiveMode:
                 self.context.finish_task(passed=False)
 
             self.context.finish_session()
+            get_results_db().save_session_context(self.context)
 
             # Leave the machine clean regardless of how the session ended.
             task_env.session_teardown(tasks)
@@ -350,6 +351,15 @@ class AdaptiveMode:
         # Validate.
         validator = get_validator()
         result = validator.validate_task(task)
+        self.context.record_validation(
+            result,
+            fault_injected=getattr(task, "has_fault_injection", False),
+            scenario_type=(
+                "troubleshooting"
+                if getattr(task, "has_fault_injection", False)
+                else None
+            ),
+        )
 
         self.context.record_attempt(
             passed=result.passed,

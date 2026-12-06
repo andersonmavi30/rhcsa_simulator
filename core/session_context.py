@@ -115,6 +115,7 @@ class SessionContext:
             "hints_used": 0,
             "hint_events": [],
             "attempt_log": [],
+            "evidence": {},
             "result": None,
         }
 
@@ -157,6 +158,37 @@ class SessionContext:
         self.current_task["attempt_log"].append(attempt)
 
         return deepcopy(attempt)
+
+    def record_validation(
+        self,
+        result,
+        reboot_result=None,
+        fault_injected=False,
+        scenario_type=None,
+        commands_executed=None,
+    ):
+        """Attach validation and laboratory evidence to the active task."""
+        if self.current_task is None:
+            raise RuntimeError("No active task")
+
+        evidence = {
+            "validation": (
+                result.to_dict()
+                if hasattr(result, "to_dict")
+                else result
+            ),
+            "reboot": (
+                reboot_result.to_dict()
+                if hasattr(reboot_result, "to_dict")
+                else reboot_result
+            ),
+            "fault_injected": bool(fault_injected),
+            "scenario_type": scenario_type,
+            "commands_executed": commands_executed or [],
+        }
+
+        self.current_task["evidence"] = evidence
+        return deepcopy(evidence)
 
     def finish_task(
         self,

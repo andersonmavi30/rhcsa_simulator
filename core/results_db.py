@@ -148,6 +148,28 @@ class ResultsDB:
             """)
             conn.commit()
 
+            # Migration: add Study Tracker evidence columns.
+            evidence_columns = {
+                "checks_json": "TEXT",
+                "persistence_passed": "INTEGER",
+                "reboot_passed": "INTEGER",
+                "boot_blockers_json": "TEXT",
+                "tasks_lost_points_json": "TEXT",
+                "fault_injected": "INTEGER DEFAULT 0",
+                "scenario_type": "TEXT",
+                "commands_executed_json": "TEXT",
+            }
+
+            for col, sql_type in evidence_columns.items():
+                try:
+                    conn.execute(
+                        f"ALTER TABLE study_task_evidence "
+                        f"ADD COLUMN {col} {sql_type}"
+                    )
+                    conn.commit()
+                except sqlite3.OperationalError:
+                    pass
+
             # Migration: add hints/exam_tips columns if not present
             for col in ('hints_json', 'exam_tips_json'):
                 try:
@@ -230,6 +252,14 @@ class ResultsDB:
         max_score=None,
         attempt_log=None,
         hint_events=None,
+        checks=None,
+        persistence_passed=None,
+        reboot_passed=None,
+        boot_blockers=None,
+        tasks_lost_points=None,
+        fault_injected=False,
+        scenario_type=None,
+        commands_executed=None,
     ):
         """Persist detailed evidence for one completed task."""
         conn = self._get_conn()
@@ -240,8 +270,12 @@ class ResultsDB:
                 (session_id, task_id, mode, category, domain, chapter,
                  objective, task_source, started_at, finished_at,
                  elapsed_seconds, attempts, hints_used, passed, score,
-                 max_score, attempt_log_json, hint_events_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 max_score, attempt_log_json, hint_events_json,
+                 checks_json, persistence_passed, reboot_passed,
+                 boot_blockers_json, tasks_lost_points_json,
+                 fault_injected, scenario_type, commands_executed_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                        ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     session_id,
@@ -262,6 +296,22 @@ class ResultsDB:
                     max_score,
                     json.dumps(attempt_log or []),
                     json.dumps(hint_events or []),
+                    json.dumps(checks or []),
+                    (
+                        1 if persistence_passed
+                        else 0 if persistence_passed is not None
+                        else None
+                    ),
+                    (
+                        1 if reboot_passed
+                        else 0 if reboot_passed is not None
+                        else None
+                    ),
+                    json.dumps(boot_blockers or []),
+                    json.dumps(tasks_lost_points or []),
+                    1 if fault_injected else 0,
+                    scenario_type,
+                    json.dumps(commands_executed or []),
                 ),
             )
             conn.commit()
@@ -290,17 +340,101 @@ class ResultsDB:
 
             for row in rows:
                 item = dict(row)
-                item["attempt_log"] = json.loads(
-                    item.pop("attempt_log_json") or "[]"
-                )
-                item["hint_events"] = json.loads(
-                    item.pop("hint_events_json") or "[]"
-                )
+                json_fields = {
+                    "attempt_log_json": "attempt_log",
+                    "hint_events_json": "hint_events",
+                    "checks_json": "checks",
+                    "boot_blockers_json": "boot_blockers",
+                    "tasks_lost_points_json": "tasks_lost_points",
+                    "commands_executed_json": "commands_executed",
+                }
+
+                for database_field, result_field in json_fields.items():
+                    value = item.pop(database_field, None)
+                    item[result_field] = json.loads(value or "[]")
+
                 result.append(item)
 
             return result
         finally:
             conn.close()
+
+
+    def save_session_context(self, context):
+        """Persist a complete SessionContext snapshot."""
+        self.save_study_session(
+            session_id=context.session_id,
+            mode=context.mode,
+            variant=context.variant,
+            started_at=context.started_at,
+            finished_at=context.finished_at,
+            duration_seconds=(
+                context._elapsed_seconds(
+                    context.started_at,
+                    context.finished_at,
+                )
+                if context.finished_at
+                else None
+            ),
+        )
+
+        conn = self._get_conn()
+        try:
+            conn.execute(
+                "DELETE FROM study_task_evidence WHERE session_id = ?",
+                (context.session_id,),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        for task in context.task_history:
+            result = task.get("result") or {}
+
+            self.save_task_evidence(
+                session_id=context.session_id,
+                task_id=task.get("task_id"),
+                mode=context.mode,
+                category=task.get("category"),
+                domain=task.get("domain"),
+                chapter=task.get("chapter"),
+                objective=task.get("objective"),
+                task_source=task.get("task_source"),
+                started_at=task.get("started_at"),
+                finished_at=task.get("finished_at"),
+                elapsed_seconds=task.get("elapsed_seconds"),
+                attempts=task.get("attempts", 0),
+                hints_used=task.get("hints_used", 0),
+                passed=result.get("passed", False),
+                score=result.get("score"),
+                max_score=result.get("max_score"),
+                attempt_log=task.get("attempt_log", []),
+                hint_events=task.get("hint_events", []),
+                checks=(task.get("evidence") or {}).get(
+                    "validation", {}
+                ).get("checks", []),
+                persistence_passed=result.get(
+                    "persistence_passed"
+                ),
+                reboot_passed=(
+                    (task.get("evidence") or {}).get("reboot") or {}
+                ).get("boot_success"),
+                boot_blockers=(
+                    (task.get("evidence") or {}).get("reboot") or {}
+                ).get("boot_blockers", []),
+                tasks_lost_points=(
+                    (task.get("evidence") or {}).get("reboot") or {}
+                ).get("tasks_lost_points", []),
+                fault_injected=(task.get("evidence") or {}).get(
+                    "fault_injected", False
+                ),
+                scenario_type=(task.get("evidence") or {}).get(
+                    "scenario_type"
+                ),
+                commands_executed=(task.get("evidence") or {}).get(
+                    "commands_executed", []
+                ),
+            )
 
     def save_exam_result(self, exam_id, start_time, end_time, duration_seconds,
                          total_score, max_score, passed, reboot_passed=None,
