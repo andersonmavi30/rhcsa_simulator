@@ -145,13 +145,26 @@ class SessionContext:
         if self.current_task is None:
             raise RuntimeError("No active task")
 
+        now = self._now()
+
+        if elapsed_seconds is None:
+            previous_at = self.current_task["started_at"]
+
+            if self.current_task["attempt_log"]:
+                previous_at = self.current_task["attempt_log"][-1]["at"]
+
+            elapsed_seconds = self._elapsed_seconds(
+                previous_at,
+                now,
+            )
+
         attempt = {
             "attempt": self.current_task["attempts"] + 1,
             "passed": bool(passed),
             "score": score,
             "max_score": max_score,
             "elapsed_seconds": elapsed_seconds,
-            "at": self._now(),
+            "at": now,
         }
 
         self.current_task["attempts"] += 1

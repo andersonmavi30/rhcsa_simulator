@@ -160,3 +160,37 @@ def test_context_round_trip_is_json_serializable():
 def test_context_rejects_unknown_mode():
     with pytest.raises(ValueError, match="Unsupported simulator mode"):
         SessionContext("unsupported")
+
+
+def test_attempt_elapsed_time_is_calculated_automatically(monkeypatch):
+    context = SessionContext("practice")
+
+    timestamps = iter([
+        "2026-12-07T10:00:00+00:00",
+        "2026-12-07T10:00:00+00:00",
+        "2026-12-07T10:00:30+00:00",
+        "2026-12-07T10:01:15+00:00",
+    ])
+
+    monkeypatch.setattr(
+        SessionContext,
+        "_now",
+        staticmethod(lambda: next(timestamps)),
+    )
+
+    context.started_at = context._now()
+    context.start_task("task-time-001")
+
+    first = context.record_attempt(
+        passed=False,
+        score=0,
+        max_score=10,
+    )
+    second = context.record_attempt(
+        passed=True,
+        score=10,
+        max_score=10,
+    )
+
+    assert first["elapsed_seconds"] == 30
+    assert second["elapsed_seconds"] == 45
