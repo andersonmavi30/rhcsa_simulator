@@ -592,3 +592,89 @@ class TestMasteryReports:
     def test_mastery_report_rejects_unknown_dimension(self, tmp_db):
         with pytest.raises(ValueError, match="Unsupported mastery dimension"):
             tmp_db.get_mastery_report("invalid")
+
+
+class TestActivityReports:
+    def _seed_activity(self, db):
+        db.save_study_session(
+            session_id="report-session",
+            mode="practice",
+            started_at="2026-12-07T10:00:00+00:00",
+            finished_at="2026-12-07T10:30:00+00:00",
+            duration_seconds=1800,
+            exam_version=10,
+        )
+
+        db.save_task_evidence(
+            session_id="report-session",
+            task_id="task-pass",
+            mode="practice",
+            category="lvm",
+            passed=True,
+            score=10,
+            max_score=10,
+            attempts=2,
+            hints_used=1,
+            elapsed_seconds=300,
+            exam_version=10,
+        )
+
+        db.save_task_evidence(
+            session_id="report-session",
+            task_id="task-pending",
+            mode="adaptive",
+            category="boot",
+            passed=False,
+            score=2,
+            max_score=10,
+            attempts=3,
+            hints_used=2,
+            elapsed_seconds=600,
+            exam_version=9,
+        )
+
+    def test_activity_history_and_pending_tasks(self, tmp_db):
+        self._seed_activity(tmp_db)
+
+        history = tmp_db.get_activity_history()
+        pending = tmp_db.get_pending_tasks()
+
+        assert len(history) == 2
+        assert len(pending) == 1
+        assert pending[0]["task_id"] == "task-pending"
+
+    def test_time_hints_and_approval_reports(self, tmp_db):
+        self._seed_activity(tmp_db)
+
+        time_report = tmp_db.get_total_study_time()
+        hints = tmp_db.get_hint_usage()
+        approval = tmp_db.get_approval_rate()
+
+        assert time_report["session_seconds"] == 1800
+        assert time_report["task_seconds"] == 900
+        assert hints["hints_used"] == 3
+        assert approval["total_tasks"] == 2
+        assert approval["approved_tasks"] == 1
+        assert approval["approval_rate"] == 0.5
+
+    def test_mode_comparison(self, tmp_db):
+        self._seed_activity(tmp_db)
+
+        comparison = tmp_db.get_mode_comparison()
+        modes = {row["mode"]: row for row in comparison}
+
+        assert modes["practice"]["tasks"] == 1
+        assert modes["practice"]["approval_rate"] == 1.0
+        assert modes["adaptive"]["tasks"] == 1
+        assert modes["adaptive"]["approval_rate"] == 0.0
+
+    def test_filtered_reports_by_mode(self, tmp_db):
+        self._seed_activity(tmp_db)
+
+        assert tmp_db.get_activity_history(mode="practice")[0]["mode"] == (
+            "practice"
+        )
+        assert tmp_db.get_hint_usage(mode="adaptive")["hints_used"] == 2
+        assert tmp_db.get_approval_rate(mode="practice")[
+            "approval_rate"
+        ] == 1.0

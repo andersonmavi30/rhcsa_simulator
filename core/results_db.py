@@ -787,6 +787,182 @@ class ResultsDB:
             conn.close()
 
 
+
+    def get_activity_history(self, limit=None, mode=None):
+        """Return task activity ordered from newest to oldest."""
+        conn = self._get_conn()
+        try:
+            query = """
+                SELECT *
+                FROM study_task_evidence
+            """
+            params = []
+            if mode is not None:
+                query += " WHERE mode = ?"
+                params.append(mode)
+
+            query += " ORDER BY created_at DESC, id DESC"
+
+            if limit is not None:
+                query += " LIMIT ?"
+                params.append(int(limit))
+
+            return [
+                dict(row)
+                for row in conn.execute(query, params).fetchall()
+            ]
+        finally:
+            conn.close()
+
+    def get_total_study_time(self, mode=None):
+        """Return accumulated study time in seconds."""
+        conn = self._get_conn()
+        try:
+            query = """
+                SELECT
+                    COALESCE(SUM(duration_seconds), 0) AS session_seconds,
+                    COALESCE((
+                        SELECT SUM(elapsed_seconds)
+                        FROM study_task_evidence
+                        {where_tasks}
+                    ), 0) AS task_seconds
+                FROM study_sessions
+                {where_sessions}
+            """
+
+            where_sessions = ""
+            where_tasks = ""
+            params = []
+
+            if mode is not None:
+                where_sessions = "WHERE mode = ?"
+                where_tasks = "WHERE mode = ?"
+                params = [mode, mode]
+
+            query = query.format(
+                where_sessions=where_sessions,
+                where_tasks=where_tasks,
+            )
+
+            row = conn.execute(query, params).fetchone()
+            return {
+                "session_seconds": row["session_seconds"] or 0,
+                "task_seconds": row["task_seconds"] or 0,
+            }
+        finally:
+            conn.close()
+
+    def get_hint_usage(self, mode=None):
+        """Return hint usage totals and usage by mode."""
+        conn = self._get_conn()
+        try:
+            query = """
+                SELECT
+                    COALESCE(SUM(hints_used), 0) AS hints_used,
+                    COUNT(*) AS tasks
+                FROM study_task_evidence
+            """
+            params = []
+
+            if mode is not None:
+                query += " WHERE mode = ?"
+                params.append(mode)
+
+            row = conn.execute(query, params).fetchone()
+            return {
+                "hints_used": row["hints_used"] or 0,
+                "tasks": row["tasks"] or 0,
+            }
+        finally:
+            conn.close()
+
+    def get_approval_rate(self, mode=None):
+        """Return task approval totals and rate."""
+        conn = self._get_conn()
+        try:
+            query = """
+                SELECT
+                    COUNT(*) AS total_tasks,
+                    COALESCE(SUM(CASE WHEN passed = 1 THEN 1 ELSE 0 END), 0)
+                        AS approved_tasks
+                FROM study_task_evidence
+            """
+            params = []
+
+            if mode is not None:
+                query += " WHERE mode = ?"
+                params.append(mode)
+
+            row = conn.execute(query, params).fetchone()
+            total = row["total_tasks"] or 0
+            approved = row["approved_tasks"] or 0
+
+            return {
+                "total_tasks": total,
+                "approved_tasks": approved,
+                "approval_rate": approved / total if total else 0.0,
+            }
+        finally:
+            conn.close()
+
+    def get_pending_tasks(self, mode=None):
+        """Return task evidence entries not yet approved."""
+        conn = self._get_conn()
+        try:
+            query = """
+                SELECT *
+                FROM study_task_evidence
+                WHERE passed = 0
+            """
+            params = []
+
+            if mode is not None:
+                query += " AND mode = ?"
+                params.append(mode)
+
+            query += " ORDER BY created_at ASC, id ASC"
+
+            return [
+                dict(row)
+                for row in conn.execute(query, params).fetchall()
+            ]
+        finally:
+            conn.close()
+
+    def get_mode_comparison(self):
+        """Compare activity, time and approval by simulator mode."""
+        conn = self._get_conn()
+        try:
+            rows = conn.execute(
+                """
+                SELECT
+                    mode,
+                    COUNT(*) AS tasks,
+                    COALESCE(SUM(attempts), 0) AS attempts,
+                    COALESCE(SUM(hints_used), 0) AS hints_used,
+                    COALESCE(SUM(elapsed_seconds), 0) AS elapsed_seconds,
+                    COALESCE(
+                        SUM(CASE WHEN passed = 1 THEN 1 ELSE 0 END), 0
+                    ) AS approved_tasks
+                FROM study_task_evidence
+                GROUP BY mode
+                ORDER BY mode
+                """
+            ).fetchall()
+
+            result = []
+            for row in rows:
+                item = dict(row)
+                item["approval_rate"] = (
+                    item["approved_tasks"] / item["tasks"]
+                    if item["tasks"] else 0.0
+                )
+                result.append(item)
+
+            return result
+        finally:
+            conn.close()
+
     def get_mastery_report(self, dimension="category", min_attempts=3,
                            mastery_rate=0.80):
         """Return exposure, practice, approval and mastery by dimension.
