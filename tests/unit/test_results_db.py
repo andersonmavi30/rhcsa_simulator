@@ -524,3 +524,71 @@ class TestStudyActivityPersistence:
         assert evidence[0]["task_id"] == "adaptive_001"
         assert evidence[0]["attempt_log"][0]["passed"] is True
         assert evidence[0]["hint_events"][0]["type"] == "syntax"
+
+
+class TestMasteryReports:
+    def test_mastery_report_distinguishes_exposure_practice_and_approval(
+        self, tmp_db
+    ):
+        for index in range(3):
+            tmp_db.save_task_evidence(
+                session_id="session-mastery",
+                task_id=f"lvm-{index}",
+                mode="practice",
+                category="lvm",
+                domain=4,
+                chapter="Storage",
+                objective="Create LVM logical volumes",
+                passed=True,
+                score=10,
+                max_score=10,
+                attempts=1,
+                hints_used=index,
+                attempt_log=[{"attempt": 1, "passed": True}],
+                hint_events=[],
+                exam_version=10,
+            )
+
+        report = tmp_db.get_mastery_report("category")
+
+        assert len(report) == 1
+        row = report[0]
+        assert row["dimension_value"] == "lvm"
+        assert row["exposure_count"] == 3
+        assert row["practice_attempts"] == 3
+        assert row["approved_tasks"] == 3
+        assert row["approval_rate"] == 1.0
+        assert row["mastered"] is True
+        assert row["hints_used"] == 3
+
+    def test_mastery_report_by_domain_objective_mode_and_version(self, tmp_db):
+        tmp_db.save_task_evidence(
+            session_id="session-domain",
+            task_id="task-001",
+            mode="adaptive",
+            category="lvm",
+            domain=4,
+            chapter="Storage",
+            objective="Create LVM logical volumes",
+            passed=False,
+            score=2,
+            max_score=10,
+            attempts=2,
+            exam_version=10,
+        )
+
+        assert tmp_db.get_progress_by_domain()[0]["dimension_value"] == 4
+        assert tmp_db.get_progress_by_objective()[0]["dimension_value"] == (
+            "Create LVM logical volumes"
+        )
+        assert tmp_db.get_progress_by_mode()[0]["dimension_value"] == "adaptive"
+        assert tmp_db.get_mastery_report("chapter")[0]["dimension_value"] == (
+            "Storage"
+        )
+        assert tmp_db.get_mastery_report("exam_version")[0][
+            "dimension_value"
+        ] == 10
+
+    def test_mastery_report_rejects_unknown_dimension(self, tmp_db):
+        with pytest.raises(ValueError, match="Unsupported mastery dimension"):
+            tmp_db.get_mastery_report("invalid")

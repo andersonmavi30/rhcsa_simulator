@@ -170,6 +170,36 @@ class ResultsDB:
                 except sqlite3.OperationalError:
                     pass
 
+            # Migration: persist the active RHCSA exam version.
+            version_columns = {
+                "exam_version": "INTEGER",
+            }
+
+            for table in ("study_sessions", "study_task_evidence"):
+                for col, sql_type in version_columns.items():
+                    try:
+                        conn.execute(
+                            f"ALTER TABLE {table} ADD COLUMN {col} {sql_type}"
+                        )
+                        conn.commit()
+                    except sqlite3.OperationalError:
+                        pass
+
+            # Migration: persist the active RHCSA exam version.
+            version_columns = {
+                "exam_version": "INTEGER",
+            }
+
+            for table in ("study_sessions", "study_task_evidence"):
+                for col, sql_type in version_columns.items():
+                    try:
+                        conn.execute(
+                            f"ALTER TABLE {table} ADD COLUMN {col} {sql_type}"
+                        )
+                        conn.commit()
+                    except sqlite3.OperationalError:
+                        pass
+
             # Migration: add hints/exam_tips columns if not present
             for col in ('hints_json', 'exam_tips_json'):
                 try:
@@ -189,6 +219,7 @@ class ResultsDB:
         started_at=None,
         finished_at=None,
         duration_seconds=None,
+        exam_version=None,
     ):
         """Persist one Study Tracker session."""
         conn = self._get_conn()
@@ -197,8 +228,8 @@ class ResultsDB:
                 """
                 INSERT OR REPLACE INTO study_sessions
                 (session_id, mode, variant, started_at, finished_at,
-                 duration_seconds)
-                VALUES (?, ?, ?, ?, ?, ?)
+                 duration_seconds, exam_version)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     session_id,
@@ -207,6 +238,7 @@ class ResultsDB:
                     started_at,
                     finished_at,
                     duration_seconds,
+                    exam_version,
                 ),
             )
             conn.commit()
@@ -260,6 +292,7 @@ class ResultsDB:
         fault_injected=False,
         scenario_type=None,
         commands_executed=None,
+        exam_version=None,
     ):
         """Persist detailed evidence for one completed task."""
         conn = self._get_conn()
@@ -273,9 +306,10 @@ class ResultsDB:
                  max_score, attempt_log_json, hint_events_json,
                  checks_json, persistence_passed, reboot_passed,
                  boot_blockers_json, tasks_lost_points_json,
-                 fault_injected, scenario_type, commands_executed_json)
+                 fault_injected, scenario_type, commands_executed_json,
+                 exam_version)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                        ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     session_id,
@@ -312,6 +346,7 @@ class ResultsDB:
                     1 if fault_injected else 0,
                     scenario_type,
                     json.dumps(commands_executed or []),
+                    exam_version,
                 ),
             )
             conn.commit()
@@ -368,6 +403,7 @@ class ResultsDB:
             variant=context.variant,
             started_at=context.started_at,
             finished_at=context.finished_at,
+            exam_version=getattr(context, "exam_version", None),
             duration_seconds=(
                 context._elapsed_seconds(
                     context.started_at,
@@ -434,6 +470,7 @@ class ResultsDB:
                 commands_executed=(task.get("evidence") or {}).get(
                     "commands_executed", []
                 ),
+                exam_version=getattr(context, "exam_version", None),
             )
 
     def save_exam_result(self, exam_id, start_time, end_time, duration_seconds,
@@ -748,6 +785,120 @@ class ResultsDB:
             return row['cnt']
         finally:
             conn.close()
+
+
+    def get_mastery_report(self, dimension="category", min_attempts=3,
+                           mastery_rate=0.80):
+        """Return exposure, practice, approval and mastery by dimension.
+
+        Supported dimensions: category, domain, chapter, objective, mode,
+        exam_version.
+        """
+        allowed = {
+            "category": "category",
+            "domain": "domain",
+            "chapter": "chapter",
+            "objective": "objective",
+            "mode": "mode",
+            "exam_version": "exam_version",
+        }
+
+        if dimension not in allowed:
+            raise ValueError(f"Unsupported mastery dimension: {dimension}")
+
+        field = allowed[dimension]
+        conn = self._get_conn()
+
+        try:
+            rows = conn.execute(
+                f"""
+                SELECT
+                    {field} AS dimension_value,
+                    COUNT(*) AS exposure_count,
+                    COALESCE(SUM(attempts), 0) AS practice_attempts,
+                    SUM(CASE WHEN passed = 1 THEN 1 ELSE 0 END)
+                        AS approved_tasks,
+                    COALESCE(SUM(score), 0) AS total_score,
+                    COALESCE(SUM(max_score), 0) AS total_max_score,
+                    COALESCE(SUM(hints_used), 0) AS hints_used,
+                    COALESCE(SUM(elapsed_seconds), 0) AS elapsed_seconds
+                FROM study_task_evidence
+                WHERE {field} IS NOT NULL
+                GROUP BY {field}
+                ORDER BY {field}
+                """
+            ).fetchall()
+
+            report = []
+            for row in rows:
+                item = dict(row)
+                exposure = item["exposure_count"] or 0
+                attempts = item["practice_attempts"] or 0
+                approved = item["approved_tasks"] or 0
+                max_score = item["total_max_score"] or 0
+
+                item["approval_rate"] = (
+                    approved / exposure if exposure else 0.0
+                )
+                item["score_rate"] = (
+                    item["total_score"] / max_score
+                    if max_score else 0.0
+                )
+                item["mastered"] = (
+                    attempts >= int(min_attempts)
+                    and item["approval_rate"] >= float(mastery_rate)
+                )
+                report.append(item)
+
+            return report
+        finally:
+            conn.close()
+
+
+    def get_progress_by_chapter(self, min_attempts=3,
+                                mastery_rate=0.80):
+        """Return mastery metrics grouped by study chapter."""
+        return self.get_mastery_report(
+            dimension="chapter",
+            min_attempts=min_attempts,
+            mastery_rate=mastery_rate,
+        )
+
+    def compare_exam_versions(self, min_attempts=3,
+                               mastery_rate=0.80):
+        """Compare mastery metrics between RHCSA versions."""
+        return self.get_mastery_report(
+            dimension="exam_version",
+            min_attempts=min_attempts,
+            mastery_rate=mastery_rate,
+        )
+
+    def get_progress_by_objective(self, min_attempts=3,
+                                  mastery_rate=0.80):
+        """Return mastery metrics grouped by official objective."""
+        return self.get_mastery_report(
+            dimension="objective",
+            min_attempts=min_attempts,
+            mastery_rate=mastery_rate,
+        )
+
+    def get_progress_by_domain(self, min_attempts=3,
+                               mastery_rate=0.80):
+        """Return mastery metrics grouped by RHCSA domain."""
+        return self.get_mastery_report(
+            dimension="domain",
+            min_attempts=min_attempts,
+            mastery_rate=mastery_rate,
+        )
+
+    def get_progress_by_mode(self, min_attempts=3,
+                             mastery_rate=0.80):
+        """Return mastery metrics grouped by simulator mode."""
+        return self.get_mastery_report(
+            dimension="mode",
+            min_attempts=min_attempts,
+            mastery_rate=mastery_rate,
+        )
 
     # ── Portable progress (snapshot code) ────────────────────────────────────
 
