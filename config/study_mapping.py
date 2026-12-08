@@ -165,6 +165,7 @@ OBJECTIVE_LABELS = {
     "firewall_configuration": "Configure firewalld",
     "nfs_and_autofs": "Configure NFS and autofs",
     "time_services": "Configure time services",
+    "manage_containers": "Manage containers",
 }
 
 
@@ -215,7 +216,8 @@ CATEGORY_TO_OBJECTIVES = {
     "firewall": ("firewall_configuration",),
     "network_storage": ("nfs_and_autofs",),
     "time_services": ("time_services",),
-    "containers": (),
+    # RHEL 9 objective; containers are not part of the RHEL 10 exam scope.
+    "containers": ("manage_containers",),
 }
 
 

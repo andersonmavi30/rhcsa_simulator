@@ -78,6 +78,24 @@ class BaseTask(ABC):
 
         # v4.0.0 additions
         self.exam_domain = settings.CATEGORY_TO_DOMAIN.get(category, 0)
+
+        # Populate official study metadata from the category mapping when a
+        # task does not provide a more specific override.
+        if self.chapter is None or self.objective is None:
+            from config.study_mapping import (
+                get_chapters_for_category,
+                get_objectives_for_category,
+            )
+
+            chapters = get_chapters_for_category(category)
+            objectives = get_objectives_for_category(category)
+
+            if self.chapter is None and chapters:
+                self.chapter = chapters[0]
+
+            if self.objective is None and objectives:
+                self.objective = objectives[0]
+
         self.requires_persistence = False
         self.persistence_checks = []
         self.exam_tips = []
