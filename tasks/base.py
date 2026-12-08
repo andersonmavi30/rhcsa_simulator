@@ -98,7 +98,10 @@ class BaseTask(ABC):
 
         self.requires_persistence = False
         self.persistence_checks = []
-        self.exam_tips = []
+        self.exam_tips = [
+            "Verify the requested configuration and confirm the final state "
+            "with an appropriate command."
+        ]
         self.prerequisites = []
         self.tags = []
         self.task_order = None

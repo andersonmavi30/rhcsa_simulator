@@ -205,6 +205,7 @@ class RootPasswordResetSuloginTask(BaseTask):
         ]
         self.new_password = None
         self.require_relabel_method = None
+        self._shadow_mtime_before = None
 
     def generate(self, **params):
         """Generate sulogin-aware root password reset task."""
@@ -223,6 +224,13 @@ class RootPasswordResetSuloginTask(BaseTask):
             random.choice(relabel_methods)
         )
         self.require_relabel_method = method_key
+
+        try:
+            self._shadow_mtime_before = os.stat(
+                "/etc/shadow"
+            ).st_mtime_ns
+        except OSError:
+            self._shadow_mtime_before = None
 
         self.description = (
             f"Reset the root password (RHEL 10 sulogin-aware procedure):\n"
@@ -293,10 +301,20 @@ class RootPasswordResetSuloginTask(BaseTask):
             try:
                 import time
                 shadow_mtime = int(result.stdout.strip())
-                now = int(time.time())
-                # Consider "recently" as within the last 24 hours
-                if (now - shadow_mtime) < 86400:
-                    shadow_recently_modified = True
+
+                # A previous unrelated password change must not grant a
+                # free pass. Require modification after task generation.
+                if self._shadow_mtime_before is not None:
+                    shadow_recently_modified = (
+                        shadow_mtime > int(
+                            self._shadow_mtime_before / 1_000_000_000
+                        )
+                    )
+                else:
+                    now = int(time.time())
+                    shadow_recently_modified = (
+                        (now - shadow_mtime) < 86400
+                    )
             except (ValueError, TypeError):
                 pass
 
@@ -367,8 +385,20 @@ class RootPasswordResetSuloginTask(BaseTask):
                 )
             ))
 
-        passed = total_points >= (self.points * 0.7)
-        return ValidationResult(self.id, passed, total_points, self.points, checks)
+        # All three actions are mandatory; partial points must not grant
+        # a free pass before the password reset is actually performed.
+        passed = (
+            account_active
+            and shadow_recently_modified
+            and relabel_ok
+        )
+        return ValidationResult(
+            self.id,
+            passed,
+            total_points,
+            self.points,
+            checks,
+        )
 
 
 # ---------------------------------------------------------------------------
