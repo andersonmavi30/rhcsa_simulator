@@ -9,6 +9,7 @@ target booting, fstab recovery, and read-only root filesystem repair.
 import os
 import random
 import logging
+from pathlib import Path
 from tasks.base import BaseTask
 from tasks.registry import TaskRegistry
 from core.validator import ValidationCheck, ValidationResult
@@ -708,6 +709,8 @@ class EmergencyTargetBootTask(BaseTask):
 # ---------------------------------------------------------------------------
 @TaskRegistry.register("boot_recovery")
 class FixBrokenFstabRecoveryTask(BaseTask):
+    has_fault_injection = True
+
     """Fix invalid /etc/fstab entries that prevent the system from booting."""
 
     def __init__(self):
@@ -802,6 +805,65 @@ class FixBrokenFstabRecoveryTask(BaseTask):
 
         return self
 
+    def inject_fault(self):
+        """Back up /etc/fstab and inject the selected broken entry."""
+        import shutil
+
+        fstab_path = "/etc/fstab"
+        backup_path = "/etc/fstab.rhcsa-recovery.bak"
+        marker = f"# RHCSA-RECOVERY-FAULT {self.id}"
+
+        try:
+            if not Path(fstab_path).exists():
+                return False, "/etc/fstab does not exist"
+
+            if not Path(backup_path).exists():
+                shutil.copy2(fstab_path, backup_path)
+
+            content = Path(fstab_path).read_text()
+            if marker not in content:
+                fs_type = self.broken_entries["fs_type"]
+                entry = (
+                    f"{marker}\\n"
+                    f"{self.bad_device} {self.mount_point} {fs_type} "
+                    f"defaults 0 0\\n"
+                )
+                if not content.endswith("\\n"):
+                    content += "\\n"
+                Path(fstab_path).write_text(content + entry)
+
+            updated = Path(fstab_path).read_text()
+            if marker not in updated:
+                return False, "Injected fstab entry could not be verified"
+
+            return True, (
+                f"Injected broken fstab entry for {self.bad_device} "
+                f"at {self.mount_point}"
+            )
+        except OSError as exc:
+            return False, f"Could not inject fstab fault: {exc}"
+
+    def restore_fault(self):
+        """Restore the original /etc/fstab and remove the temporary backup."""
+        import shutil
+
+        fstab_path = "/etc/fstab"
+        backup_path = "/etc/fstab.rhcsa-recovery.bak"
+
+        try:
+            if Path(backup_path).exists():
+                shutil.copy2(backup_path, fstab_path)
+                Path(backup_path).unlink()
+                return True, "Restored original /etc/fstab"
+
+            marker = f"# RHCSA-RECOVERY-FAULT {self.id}"
+            lines = Path(fstab_path).read_text().splitlines(True)
+            cleaned = [line for line in lines if marker not in line]
+            Path(fstab_path).write_text("".join(cleaned))
+            return True, "Removed injected recovery fstab entry"
+        except OSError as exc:
+            return False, f"Could not restore fstab fault: {exc}"
+
     def validate(self):
         """Validate fstab is fixed and bootable."""
         checks = []
@@ -851,7 +913,8 @@ class FixBrokenFstabRecoveryTask(BaseTask):
             with open('/etc/fstab', 'r') as f:
                 fstab_content = f.read()
 
-            bad_entry_active = False
+            marker = f"# RHCSA-RECOVERY-FAULT {self.id}"
+            bad_entry_active = marker in fstab_content
             for line in fstab_content.splitlines():
                 stripped = line.strip()
                 if stripped.startswith('#') or not stripped:

@@ -28,9 +28,10 @@ class TestSimpleTask:
         task = SimpleTask(id="t", category="lvm", difficulty="easy", points=5)
         assert task.tags == []
 
-    def test_default_exam_tips_empty(self):
+    def test_default_exam_tips_available(self):
         task = SimpleTask(id="t", category="lvm", difficulty="easy", points=5)
-        assert task.exam_tips == []
+        assert task.exam_tips
+        assert all(isinstance(tip, str) and tip.strip() for tip in task.exam_tips)
 
     def test_default_requires_persistence_false(self):
         task = SimpleTask(id="t", category="lvm", difficulty="easy", points=5)
