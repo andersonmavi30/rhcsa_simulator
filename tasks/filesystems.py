@@ -783,6 +783,12 @@ class UnmountFilesystemTask(BaseTask):
     def generate(self, **params):
         self.mount_point = params.get('mount_point', f'/mnt/data{random.randint(1,99)}')
 
+        mounts_before = get_mounted_devices()
+        self._was_mounted_before = any(
+            mount.get('mount_point') == self.mount_point
+            for mount in mounts_before
+        )
+
         self.description = (
             f"Safely unmount the filesystem at {self.mount_point}, dealing "
             f"with any processes still using it."
@@ -822,7 +828,9 @@ class UnmountFilesystemTask(BaseTask):
                 message=f"Filesystem is still mounted at {self.mount_point}"
             ))
 
-        passed = total_points >= (self.points * 0.8)
+        # A nonexistent/unmounted point must not count as a successful
+        # unmount operation.
+        passed = self._was_mounted_before and not is_mounted
         return ValidationResult(self.id, passed, total_points, self.points, checks)
 
 

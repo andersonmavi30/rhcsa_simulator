@@ -6,6 +6,7 @@ Covers configuring, enabling, disabling, and troubleshooting DNF repositories.
 import random
 import re
 import logging
+from pathlib import Path
 from tasks.base import BaseTask
 from tasks.registry import TaskRegistry
 from core.validator import ValidationCheck, ValidationResult
@@ -1007,6 +1008,8 @@ class AddThirdPartyRepoTask(BaseTask):
         self.base_url = None
         self.gpgcheck = None
         self.gpg_key_url = None
+        self._repo_file_existed_before = False
+        self._repo_file_content_before = None
 
     def generate(self, **params):
         """Generate a third-party repository addition task using a real,
@@ -1021,6 +1024,16 @@ class AddThirdPartyRepoTask(BaseTask):
         self.base_url = config['base_url']
         self.gpgcheck = config.get('gpgcheck', 1)
         self.gpg_key_url = config['gpg_key_url']
+
+        repo_path = Path(f"/etc/yum.repos.d/{self.repo_id}.repo")
+        try:
+            self._repo_file_existed_before = repo_path.exists()
+            self._repo_file_content_before = (
+                repo_path.read_text() if repo_path.exists() else None
+            )
+        except OSError:
+            self._repo_file_existed_before = False
+            self._repo_file_content_before = None
 
         gpg_info = ""
         if self.gpgcheck:
@@ -1189,5 +1202,10 @@ class AddThirdPartyRepoTask(BaseTask):
                     message="gpgcheck setting not correct"
                 ))
 
-        passed = total_points >= (self.points * 0.7)
+        # An already-existing repository must not count as work completed
+        # by the candidate.
+        passed = (
+            total_points >= (self.points * 0.7)
+            and not self._repo_file_existed_before
+        )
         return ValidationResult(self.id, passed, total_points, self.points, checks)

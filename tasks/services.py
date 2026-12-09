@@ -901,6 +901,12 @@ class ConfigureServiceRestartTask(BaseTask):
 class ManageProcessesTask(BaseTask):
     """Identify and manage processes related to a service."""
 
+    has_setup = True
+
+    def setup_environment(self):
+        from tasks import env_setup
+        return env_setup.make_service_absent(self.id, self.service_name)
+
     def __init__(self):
         super().__init__(
             id="svc_manage_proc_001",

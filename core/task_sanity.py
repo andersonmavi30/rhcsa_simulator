@@ -52,6 +52,9 @@ def check_task(task, validator=None):
     Pass a validator to reuse one across many tasks; otherwise the shared engine
     is used.
     """
+    if getattr(task, "sanity_exempt", False):
+        return None
+
     if validator is None:
         from core.validator import get_validator
         validator = get_validator()

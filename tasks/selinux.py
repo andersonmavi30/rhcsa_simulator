@@ -38,9 +38,19 @@ class SetSELinuxModeTask(BaseTask):
             "You CANNOT switch from disabled to enforcing at runtime -- a reboot is required.",
         ]
         self.mode = None
+        self._runtime_mode_before = None
+        self._persistent_mode_before = None
 
     def generate(self, **params):
         self.mode = params.get("mode", random.choice(["Enforcing", "Permissive"]))
+
+        runtime = execute_safe(["getenforce"])
+        if runtime.success:
+            self._runtime_mode_before = runtime.stdout.strip().lower()
+
+        config = execute_safe(["grep", "^SELINUX=", "/etc/selinux/config"])
+        if config.success:
+            self._persistent_mode_before = config.stdout.strip().lower()
 
         self.description = (
             f"Set SELinux to {self.mode} mode:\n"
@@ -105,7 +115,20 @@ class SetSELinuxModeTask(BaseTask):
                 message="/etc/selinux/config does not have the correct SELINUX= line",
             ))
 
-        passed = total_points >= (self.points * 0.6)
+        runtime_already_correct = (
+            self._runtime_mode_before == self.mode.lower()
+        )
+        persistent_already_correct = (
+            self._persistent_mode_before
+            == f"selinux={self.mode.lower()}"
+        )
+
+        # Do not approve a configuration that was already complete before
+        # the candidate started the task.
+        passed = (
+            total_points >= (self.points * 0.6)
+            and not (runtime_already_correct and persistent_already_correct)
+        )
         return ValidationResult(self.id, passed, total_points, self.points, checks)
 
 

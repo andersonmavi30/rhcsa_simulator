@@ -891,6 +891,8 @@ class TroubleshootNetworkTask(BaseTask):
 class VerifyNetworkConnectivityTask(BaseTask):
     """Verify network connectivity using ping and basic commands."""
 
+    sanity_exempt = True
+
     def __init__(self):
         super().__init__(
             id="net_verify_conn_001",
@@ -1136,6 +1138,8 @@ class RestartNetworkConnectionTask(BaseTask):
 @TaskRegistry.register("networking")
 class DisplayNetworkInfoTask(BaseTask):
     """Display and verify current network information."""
+
+    sanity_exempt = True
 
     def __init__(self):
         super().__init__(

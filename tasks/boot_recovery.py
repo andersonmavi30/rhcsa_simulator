@@ -1004,6 +1004,8 @@ class RecoverFromReadOnlyRootTask(BaseTask):
             "If root is on LVM, you may need to activate VGs first: vgchange -ay",
         ]
         self.additional_task = None
+        self._test_file_mtime_before = None
+        self._test_file_content_before = None
 
     def generate(self, **params):
         """Generate read-only root recovery task."""
@@ -1031,6 +1033,16 @@ class RecoverFromReadOnlyRootTask(BaseTask):
         ]
 
         self.additional_task = params.get('additional_task', random.choice(additional_tasks))
+
+        test_file = self.additional_task['file_path']
+        try:
+            file_path = Path(test_file)
+            if file_path.exists():
+                self._test_file_mtime_before = file_path.stat().st_mtime_ns
+                self._test_file_content_before = file_path.read_text()
+        except OSError:
+            self._test_file_mtime_before = None
+            self._test_file_content_before = None
 
         self.description = (
             f"Recover from a read-only root filesystem:\n"
@@ -1095,10 +1107,19 @@ class RecoverFromReadOnlyRootTask(BaseTask):
         test_file = self.additional_task['file_path']
         expected_content = self.additional_task['content']
 
+        file_changed = False
         if os.path.exists(test_file):
             try:
-                with open(test_file, 'r') as f:
-                    file_content = f.read().strip()
+                file_path = Path(test_file)
+                file_content_raw = file_path.read_text()
+                file_content = file_content_raw.strip()
+
+                current_mtime = file_path.stat().st_mtime_ns
+                file_changed = (
+                    self._test_file_mtime_before is None
+                    or current_mtime > self._test_file_mtime_before
+                    or file_content_raw != self._test_file_content_before
+                )
 
                 if expected_content == 'date':
                     # Any non-empty content is acceptable for date-based files
@@ -1106,7 +1127,7 @@ class RecoverFromReadOnlyRootTask(BaseTask):
                 else:
                     content_ok = expected_content in file_content
 
-                if content_ok:
+                if content_ok and file_changed:
                     checks.append(ValidationCheck(
                         name="test_file_created",
                         passed=True,
@@ -1118,7 +1139,7 @@ class RecoverFromReadOnlyRootTask(BaseTask):
                     checks.append(ValidationCheck(
                         name="test_file_created",
                         passed=False,
-                        points=2,
+                        points=0,
                         max_points=5,
                         message=(
                             f"Test file {test_file} exists but content does not match. "
@@ -1182,5 +1203,7 @@ class RecoverFromReadOnlyRootTask(BaseTask):
                 message="/etc/fstab has 'ro' option for root - remove it to prevent boot issues"
             ))
 
-        passed = total_points >= (self.points * 0.6)
+        # All recovery actions are mandatory; partial points must not grant
+        # a free pass on the default read-write system state.
+        passed = root_rw and file_changed and fstab_ok
         return ValidationResult(self.id, passed, total_points, self.points, checks)
