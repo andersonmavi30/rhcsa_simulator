@@ -773,6 +773,8 @@ class LockUnlockUserTask(BaseTask):
 # ---------------------------------------------------------------------------
 @TaskRegistry.register("users_groups")
 class DeleteUserTask(BaseTask):
+    has_setup = True
+
     """Delete a user account and optionally remove its home directory."""
 
     def __init__(self):
@@ -790,6 +792,7 @@ class DeleteUserTask(BaseTask):
         ]
         self.username = None
         self.remove_home = True
+        self._setup_created_user = False
 
     def generate(self, **params):
         suffix = random.randint(10, 99)
@@ -808,6 +811,44 @@ class DeleteUserTask(BaseTask):
             f"Verify: id {self.username} (should show 'no such user')",
         ]
         return self
+
+    def setup_environment(self):
+        """Create the target user so deletion requires real candidate work."""
+        import subprocess
+
+        result = subprocess.run(
+            ["id", self.username],
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode == 0:
+            self._setup_created_user = False
+            return False, f"user {self.username} already exists"
+
+        result = subprocess.run(
+            ["useradd", "-m", self.username],
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode != 0:
+            return False, result.stderr.strip() or "could not create user"
+
+        self._setup_created_user = True
+        return True, f"created user {self.username}"
+
+    def teardown_environment(self):
+        """Remove only the user created by setup."""
+        import subprocess
+
+        if not self._setup_created_user:
+            return
+
+        subprocess.run(
+            ["userdel", "-r", self.username],
+            capture_output=True,
+            text=True,
+        )
+        self._setup_created_user = False
 
     def validate(self):
         checks = []

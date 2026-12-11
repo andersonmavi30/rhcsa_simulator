@@ -42,6 +42,7 @@ class SetDefaultTargetTask(BaseTask):
             "On the exam, always verify with 'systemctl get-default' after setting.",
         ]
         self.target = None
+        self._target_before = None
 
     def generate(self, **params):
         """Generate target change task."""
@@ -50,12 +51,15 @@ class SetDefaultTargetTask(BaseTask):
             ('graphical.target', 'graphical (full GUI desktop)'),
         ]
 
+        self._target_before = get_default_target()
+
         choice = params.get('target')
         if choice:
             self.target = choice
             target_desc = next((desc for t, desc in targets if t == choice), choice)
         else:
-            self.target, target_desc = random.choice(targets)
+            available = [item for item in targets if item[0] != self._target_before]
+            self.target, target_desc = random.choice(available or targets)
 
         self.description = (
             f"Configure the system boot target:\n"
@@ -97,7 +101,12 @@ class SetDefaultTargetTask(BaseTask):
                 message=f"Default target is '{current_target}', expected '{self.target}'"
             ))
 
-        passed = total_points >= (self.points * 0.8)
+        # The candidate must change the target; an already-correct default
+        # target must not grant a free pass.
+        passed = (
+            total_points >= (self.points * 0.8)
+            and self._target_before != self.target
+        )
         return ValidationResult(self.id, passed, total_points, self.points, checks)
 
 
