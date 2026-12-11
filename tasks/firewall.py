@@ -1138,3 +1138,190 @@ class FullFirewallSetupTask(BaseTask):
 
         passed = total_points >= (self.points * 0.7)
         return ValidationResult(self.id, passed, total_points, self.points, checks)
+
+
+# ===== 10. AddPortForwardTask (medium / 8pts) [PERSIST] ================
+
+@TaskRegistry.register("firewall")
+class AddPortForwardTask(BaseTask):
+    """Configure a permanent firewalld port-forwarding rule."""
+
+    has_fault_injection = True
+
+    def __init__(self):
+        super().__init__(
+            id="fw_port_forward_001",
+            category="firewall",
+            difficulty="medium",
+            points=8,
+        )
+        self.requires_persistence = True
+        self.tags = [
+            "firewalld",
+            "port-forwarding",
+            "persistence",
+        ]
+        self.exam_tips = [
+            "Use firewall-cmd --permanent --add-forward-port.",
+            "The syntax is port=SOURCE:proto=PROTO:toport=DEST.",
+            "Run firewall-cmd --reload after changing permanent rules.",
+            "Verify both permanent and runtime configurations.",
+        ]
+        self.zone = None
+        self.from_port = None
+        self.to_port = None
+        self.proto = None
+
+    def generate(self, **params):
+        config = params.get("config", random.choice(_PORT_FORWARD_CONFIGS))
+        self.zone = params.get("zone", "public")
+        self.from_port = str(config["from_port"])
+        self.to_port = str(config["to_port"])
+        self.proto = config["proto"]
+
+        self.description = (
+            "Configure a permanent firewalld port-forwarding rule:\n"
+            f"  - Zone: {self.zone}\n"
+            f"  - Source port: {self.from_port}/{self.proto}\n"
+            f"  - Destination port: {self.to_port}\n"
+            "  - Reload firewalld and verify runtime plus permanent state"
+        )
+
+        rule = (
+            f"port={self.from_port}:proto={self.proto}:"
+            f"toport={self.to_port}"
+        )
+
+        self.hints = [
+            f"firewall-cmd --permanent --zone={self.zone} "
+            f"--add-forward-port={rule}",
+            "firewall-cmd --reload",
+            f"firewall-cmd --zone={self.zone} --list-forward-ports",
+            f"firewall-cmd --permanent --zone={self.zone} "
+            "--list-forward-ports",
+        ]
+        return self
+
+    def _rule(self):
+        return (
+            f"port={self.from_port}:proto={self.proto}:"
+            f"toport={self.to_port}"
+        )
+
+    def inject_fault(self):
+        import subprocess
+
+        rule = self._rule()
+        subprocess.run(
+            [
+                "firewall-cmd",
+                "--permanent",
+                f"--zone={self.zone}",
+                f"--remove-forward-port={rule}",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        subprocess.run(
+            ["firewall-cmd", "--reload"],
+            capture_output=True,
+            text=True,
+        )
+        return True, "Removed target forwarding rule before the task"
+
+    def restore_fault(self):
+        import subprocess
+
+        rule = self._rule()
+        subprocess.run(
+            [
+                "firewall-cmd",
+                "--permanent",
+                f"--zone={self.zone}",
+                f"--remove-forward-port={rule}",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        subprocess.run(
+            ["firewall-cmd", "--reload"],
+            capture_output=True,
+            text=True,
+        )
+        return True, "Removed the practice forwarding rule"
+
+    def validate(self):
+        checks = []
+        total = 0
+        rule = self._rule()
+
+        permanent = execute_safe([
+            "firewall-cmd",
+            "--permanent",
+            f"--zone={self.zone}",
+            "--list-forward-ports",
+        ])
+        permanent_ok = permanent.success and rule in permanent.stdout
+
+        if permanent_ok:
+            checks.append(ValidationCheck(
+                "forward_port_permanent",
+                True,
+                4,
+                "Port-forwarding rule is permanently configured",
+            ))
+            total += 4
+        else:
+            checks.append(ValidationCheck(
+                "forward_port_permanent",
+                False,
+                0,
+                "Permanent port-forwarding rule not found",
+                max_points=4,
+            ))
+
+        runtime = execute_safe([
+            "firewall-cmd",
+            f"--zone={self.zone}",
+            "--list-forward-ports",
+        ])
+        runtime_ok = runtime.success and rule in runtime.stdout
+
+        if runtime_ok:
+            checks.append(ValidationCheck(
+                "forward_port_runtime",
+                True,
+                2,
+                "Port-forwarding rule is active at runtime",
+            ))
+            total += 2
+        else:
+            checks.append(ValidationCheck(
+                "forward_port_runtime",
+                False,
+                0,
+                "Runtime port-forwarding rule not found",
+                max_points=2,
+            ))
+
+        # Reloading is intentionally not performed by validation. The
+        # candidate must run --reload; validation remains read-only.
+        if permanent_ok and runtime_ok:
+            checks.append(ValidationCheck(
+                "forward_port_persistence",
+                True,
+                2,
+                "Permanent and runtime forwarding configurations agree",
+            ))
+            total += 2
+        else:
+            checks.append(ValidationCheck(
+                "forward_port_persistence",
+                False,
+                0,
+                "Runtime and permanent forwarding configurations do not agree",
+                max_points=2,
+            ))
+
+        passed = total >= self.points * 0.75
+        return ValidationResult(self.id, passed, total, self.points, checks)

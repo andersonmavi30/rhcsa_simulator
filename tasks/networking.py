@@ -1497,3 +1497,156 @@ class FullNetworkSetupTask(BaseTask):
 
         passed = total >= (self.points * 0.7)
         return ValidationResult(self.id, passed, total, self.points, checks)
+
+
+# ===================================================================
+# 16. ConfigureStaticRouteTask (medium / 8 pts) [PERSIST]
+# ===================================================================
+
+@TaskRegistry.register("networking")
+class ConfigureStaticRouteTask(BaseTask):
+    """Configure a persistent static route on the isolated practice profile."""
+
+    has_fault_injection = True
+
+    def __init__(self):
+        super().__init__(
+            id="net_static_route_001",
+            category="networking",
+            difficulty="medium",
+            points=8,
+        )
+        self.requires_persistence = True
+        self.tags = ["nmcli", "route", "static-route", "persistence"]
+        self.exam_tips = [
+            "Use nmcli connection modify <connection> +ipv4.routes "
+            "'NETWORK/PREFIX GATEWAY'.",
+            "Bring the profile up with nmcli connection up <connection>.",
+            "Verify with nmcli connection show <connection> and ip route.",
+        ]
+        self.interface = PRACTICE_INTERFACE
+        self.connection_name = PRACTICE_CONNECTION
+        self.network = None
+        self.prefix = None
+        self.gateway = None
+        self._route_before = None
+
+    def generate(self, **params):
+        self.interface = params.get("interface", PRACTICE_INTERFACE)
+        self.connection_name = params.get(
+            "connection", PRACTICE_CONNECTION
+        )
+        self.network = params.get("network", "198.51.100.0")
+        self.prefix = str(params.get("prefix", 24))
+        self.gateway = params.get("gateway", "192.0.2.1")
+
+        conn = get_nmcli_connection_info(self.connection_name) or {}
+        self._route_before = str(conn.get("ipv4.routes", "") or "")
+
+        self.description = (
+            "Configure a persistent static IPv4 route:\n"
+            f"  - Connection: {self.connection_name}\n"
+            f"  - Destination: {self.network}/{self.prefix}\n"
+            f"  - Gateway: {self.gateway}\n"
+            "  - Apply the route persistently with nmcli\n"
+            "  - Activate the connection and verify the kernel route"
+        )
+
+        self.hints = [
+            f"nmcli con mod {self.connection_name} +ipv4.routes "
+            f"'{self.network}/{self.prefix} {self.gateway}'",
+            f"nmcli con up {self.connection_name}",
+            f"ip route show {self.network}/{self.prefix}",
+            f"nmcli -f ipv4.routes con show {self.connection_name}",
+        ]
+        return self
+
+    def inject_fault(self):
+        import subprocess
+
+        _ensure_practice_interface()
+        subprocess.run(
+            ["nmcli", "con", "mod", self.connection_name, "-ipv4.routes", ""],
+            capture_output=True,
+            text=True,
+        )
+        return True, "Prepared isolated practice connection without target route"
+
+    def restore_fault(self):
+        import subprocess
+
+        subprocess.run(
+            ["nmcli", "con", "mod", self.connection_name, "-ipv4.routes", ""],
+            capture_output=True,
+            text=True,
+        )
+        if self._route_before:
+            subprocess.run(
+                [
+                    "nmcli", "con", "mod",
+                    self.connection_name,
+                    "ipv4.routes",
+                    self._route_before,
+                ],
+                capture_output=True,
+                text=True,
+            )
+        subprocess.run(
+            ["nmcli", "con", "up", self.connection_name],
+            capture_output=True,
+            text=True,
+        )
+        return True, "Restored original practice connection routes"
+
+    def validate(self):
+        checks = []
+        total = 0
+        expected = f"{self.network}/{self.prefix}"
+
+        conn = get_nmcli_connection_info(self.connection_name) or {}
+        routes = str(conn.get("ipv4.routes", "") or "")
+        route_ok = expected in routes and self.gateway in routes
+
+        if route_ok:
+            checks.append(ValidationCheck(
+                "route_persistent",
+                True,
+                4,
+                f"Persistent route {expected} via {self.gateway} configured",
+            ))
+            total += 4
+        else:
+            checks.append(ValidationCheck(
+                "route_persistent",
+                False,
+                0,
+                f"Persistent route {expected} via {self.gateway} not found",
+                max_points=4,
+            ))
+
+        result = execute_safe(["ip", "route", "show", expected])
+        runtime_ok = (
+            result.success
+            and expected in result.stdout
+            and self.gateway in result.stdout
+        )
+
+        if runtime_ok:
+            checks.append(ValidationCheck(
+                "route_runtime",
+                True,
+                4,
+                f"Kernel route {expected} via {self.gateway} is active",
+            ))
+            total += 4
+        else:
+            checks.append(ValidationCheck(
+                "route_runtime",
+                False,
+                0,
+                f"Kernel route {expected} is not active",
+                max_points=4,
+            ))
+
+        passed = total >= self.points * 0.75
+        return ValidationResult(self.id, passed, total, self.points, checks)
