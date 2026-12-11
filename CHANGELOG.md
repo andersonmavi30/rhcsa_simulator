@@ -1,3 +1,11 @@
+## 2026-12-11 — README and project identity
+
+- Replaced upstream clone and Ko-fi links with the project links.
+- Corrected task, category, and version counts.
+- Documented the recommended three-VM topology.
+- Clarified fork attribution and current maintainer ownership.
+- Corrected the malformed 2G.9 section formatting.
+
 # Changelog
 
 ## 2026-12-11

@@ -1,12 +1,12 @@
 # RHCSA Mock Exam Simulator
 
-[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/troggman)
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/andersonmavi30)
 
 A command-line **RHCSA EX200 v10** (Red Hat Enterprise Linux 10) exam simulator.
 It generates tasks, sets up each task's starting state, validates your real
 system configuration with safe read-only checks, and tracks progress over time.
 
-> **188 tasks · 25 categories · 8 domains**, aligned to EX200 v10 — including
+> **204 registered tasks · 26 categories · 8 v10 domains**, aligned to EX200 v10 — including
 > Flatpak, systemd timers, `tuned-adm`, and secure file transfer (no legacy
 > module streams).
 >
@@ -14,8 +14,10 @@ system configuration with safe read-only checks, and tracks progress over time.
 > and contributions welcome.
 
 ---
-## RHCE Simulator now available
-Smashed your RHCSA exam and looking for the next step? Check out https://github.com/TroggoMan/rhce-simulator for Ansible prep and get your RHCE going!
+## Project origin and maintenance
+This project began as a fork of the original RHCSA simulator. The current task bank, RHEL 10 alignment, setup/cleanup safety, official variants, Challenge isolation, selection rules, tests, and documentation are maintained by **Anderson Martínez Virviescas**.
+
+Upstream attribution is preserved for the original code where applicable.
 
 ---
 ## Quick Start
@@ -23,8 +25,8 @@ Smashed your RHCSA exam and looking for the next step? Check out https://github.
 ```bash
 # On a RHEL 10 / Rocky 10 / Alma 10 VM, as root:
 sudo -i
-git clone https://github.com/TroggoMan/rhcsa-simulator.git
-cd rhcsa-simulator
+git clone https://github.com/andersonmavi30/rhcsa_simulator.git
+cd rhcsa_simulator
 ./install.sh                 # interactive (use --yes for unattended)
 rhcsa-simulator --exam       # mock exam — task panel opens in its own window
 ```
@@ -86,11 +88,16 @@ SELinux).
   [Package & service requirements for task scenarios](#package--service-requirements-for-task-scenarios)
   below — several troubleshooting tasks expect packages a minimal install
   doesn't ship with.
-- **A second VM (optional):** the real exam runs across two nodes. Link a
-  second throwaway VM (**Setup → Link second lab machine**) to unlock the
-  [Boot Rescue Lab](#boot-rescue-lab-second-machine) — real root-password
-  recovery at that machine's console — and to serve as the NFS server for
-  network-storage tasks. Console access to it (virt-manager/VNC) is required.
+- **Recommended lab topology — three VMs:**
+  - **VM 1 — simulator/control VM:** runs this application and the main
+    candidate workspace.
+  - **VM 2 — rescue VM:** a throwaway RHEL/Rocky/Alma VM with console access
+    for the Boot Rescue Lab and root-password recovery scenarios.
+  - **VM 3 — services/remote VM:** optional auxiliary target for NFS,
+    remote-user, hostname, timezone, and other two-node practice scenarios.
+  The simulator currently links one auxiliary machine at a time; VM 3 can
+  also host the NFS service or be used as an independent remote practice
+  target.
 - **Snapshot first:** take a VM snapshot before a session so you can revert.
 - **SELinux:** leave it **Enforcing** for realistic SELinux tasks.
 - **Networking:** any NAT/bridged setup; only needed if you want the optional
@@ -427,7 +434,7 @@ collide. Loop images live in `/var/lib/rhcsa-simulator/loops/`.
 - **Configure NFS server** — provision real, seeded NFS exports for the
   network-storage tasks (refreshed each exam), either locally on this
   machine (no second box needed) or over SSH on a RHEL box you control.
-- **Link second lab machine** — register a second box for the Boot Rescue Lab
+- **Link auxiliary lab machine** — register a second box for the Boot Rescue Lab
   and remote scenarios (see below). Can be the same VM as the NFS server.
 - **Task Statistics** — per-category counts, plus the list of tasks **flagged
   as bad** ("marked for potential removal"). Hit a task that's just a bad
@@ -450,7 +457,7 @@ collide. Loop images live in `/var/lib/rhcsa-simulator/loops/`.
 
 ---
 
-## Boot Rescue Lab (second machine)
+## Boot Rescue Lab (auxiliary machine)
 
 The real exam expects you to recover a lost root password by interrupting boot
 at the console — something a simulator can't fake on its own machine. So the
@@ -459,7 +466,7 @@ simulator does it for real, on a **second machine you control**:
 1. **Requirements:** a second RHEL/Rocky/Alma VM (or box) on your network that
    you have **console access** to (virt-manager, VNC, or a physical keyboard —
    SSH won't help once the password is gone), plus root SSH once for linking.
-2. **Link it** via **Setup → Link second lab machine**. This runs `ssh-copy-id`
+2. **Link it** via **Setup → Link auxiliary lab machine**. This runs `ssh-copy-id`
    (you type the root password one time) and from then on the simulator uses
    key-based SSH only. The key is its *only* footprint — no agent, nothing
    installed on the lab machine.
@@ -489,10 +496,10 @@ original root hash is kept locally (root-only, 0600), and **Give up** — or
 **Reset Machine** — reveals the planted password and restores the original
 hash exactly. You cannot be permanently locked out of a bootable machine.
 
-### Remote tasks (two-node exams)
+### Remote tasks with auxiliary lab machines
 
-With a lab machine linked, exams and practice sessions also mix in **remote
-tasks** — "On the lab machine (…): set the static hostname / create this user /
+With an auxiliary lab machine linked, exams and practice sessions can also
+mix in **remote tasks** — "On the lab machine (…): set the static hostname / create this user /
 set the timezone" — just like the real exam's second node. You SSH to the
 machine yourself and do the work there; the simulator validates over its own
 key and restores the machine's original state at session end (or on Reset
@@ -502,7 +509,7 @@ Machine). Without a linked machine these tasks are simply never offered.
 
 ## Task domains & categories
 
-8 EX200 v10 domains, 25 categories:
+8 EX200 v10 domains and 26 categories (v9 additionally exposes Domain 9 for containers):
 
 1. **Software Management** — packages, repos, flatpak
 2. **System Setup & Boot** — boot targets, boot recovery, journald
@@ -569,7 +576,7 @@ branch).
 ## Architecture
 
 ```
-rhcsa-simulator/
+rhcsa_simulator/
 ├── rhcsa_simulator.py   # entry point / CLI
 ├── config/              # settings, exam objectives
 ├── core/                # exam, practice, learn, adaptive, menu, results_db, reboot
@@ -623,4 +630,37 @@ rhcsa-simulator/
 
 ## License
 
-See [LICENSE](LICENSE).\n\n---\n\n## RHCSA Simulator project audit — 2G.9\n\nThis project is developed and maintained by **Anderson Martínez Virviescas**.\n\nThe current bank contains **204 registered tasks**, including **191 v9 tasks**, **195 v10 tasks**, **182 shared tasks**, and **2 isolated Challenge tasks**.\n\nThe recommended lab topology uses **three VMs**: one primary simulator VM and two auxiliary RHEL/Rocky/Alma VMs for rescue, NFS, and remote scenarios.\n\nSupport the project: https://ko-fi.com/andersonmavi30\n\nSee [the task-bank audit](docs/task-bank-audit.md), [the objective matrix](docs/objective-matrix.md), and [the exam-version matrix](docs/exam-versions.md).\n
+See [LICENSE](LICENSE).\n\n---\n\n
+---
+
+## RHCSA Simulator project audit — 2G.9
+
+**Maintainer and author of the current development:** Anderson Martínez Virviescas
+
+This fork currently contains:
+
+- **204 registered tasks**
+- **26 categories**
+- **195 tasks in the v10 scope**
+- **191 tasks in the v9 scope**
+- **182 tasks shared between v9 and v10**
+- **9 v9-only tasks**
+- **13 v10-only tasks**
+- **2 isolated Challenge tasks**
+
+The recommended lab topology uses three VMs:
+
+1. a simulator/control VM;
+2. a rescue VM with console access;
+3. an auxiliary services/remote-practice VM.
+
+The simulator's official modes are Learn, Practice, Adaptive, Exam, and Challenge.
+Challenge tasks are isolated from the official modes.
+
+Documentation:
+
+- [Task-bank audit](docs/task-bank-audit.md)
+- [Objective matrix](docs/objective-matrix.md)
+- [Exam-version matrix](docs/exam-versions.md)
+
+Support the project: [Ko-fi](https://ko-fi.com/andersonmavi30)
