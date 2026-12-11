@@ -623,4 +623,4 @@ rhcsa-simulator/
 
 ## License
 
-See [LICENSE](LICENSE).
+See [LICENSE](LICENSE).\n\n---\n\n## RHCSA Simulator project audit — 2G.9\n\nThis project is developed and maintained by **Anderson Martínez Virviescas**.\n\nThe current bank contains **204 registered tasks**, including **191 v9 tasks**, **195 v10 tasks**, **182 shared tasks**, and **2 isolated Challenge tasks**.\n\nThe recommended lab topology uses **three VMs**: one primary simulator VM and two auxiliary RHEL/Rocky/Alma VMs for rescue, NFS, and remote scenarios.\n\nSupport the project: https://ko-fi.com/andersonmavi30\n\nSee [the task-bank audit](docs/task-bank-audit.md), [the objective matrix](docs/objective-matrix.md), and [the exam-version matrix](docs/exam-versions.md).\n
