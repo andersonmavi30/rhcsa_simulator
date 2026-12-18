@@ -11,6 +11,7 @@ The killer feature. Simulates exam grading after reboot:
 import logging
 from core.validator import ValidationEngine, RebootResult, ValidationResult
 from validators.safe_executor import execute_safe
+from core.post_reboot_validator import get_post_reboot_validator
 
 
 logger = logging.getLogger(__name__)
@@ -178,6 +179,22 @@ class RebootEngine:
             if execute_safe(['test', '-f', cfg]).success:
                 return True
         return False
+
+    def validate_post_reboot(
+        self,
+        task,
+        runtime_result,
+        baseline=None,
+        vm_ready=True,
+    ):
+        """Run the independent post-reboot validation stage."""
+        validator = get_post_reboot_validator()
+        return validator.validate(
+            task=task,
+            runtime_result=runtime_result,
+            baseline=baseline,
+            vm_ready=vm_ready,
+        )
 
     def get_reboot_report(self, reboot_result, tasks):
         """Generate a human-readable reboot simulation report."""
