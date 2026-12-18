@@ -285,6 +285,21 @@ class PracticeSession:
             vm_target=getattr(task, "vm_id", None),
         )
         self.context.save_recovery_checkpoint()
+        contract = (
+            task.get_persistence_contract()
+            if hasattr(task, "get_persistence_contract")
+            else {}
+        )
+        self.context.capture_baseline(
+            task_id=task.id,
+            expected=contract.get("expected_state"),
+            validation_commands=contract.get(
+                "persistence_checks",
+                [],
+            ),
+            vm_target=getattr(task, "vm_id", None),
+        )
+        self.context.save_recovery_checkpoint()
 
     def _run_practice_task(self, task, current, total):
         """Run a single practice task with ResultsDB tracking."""

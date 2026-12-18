@@ -59,6 +59,7 @@ class SessionContext:
         # 2H.2 recovery state
         self.generated_tasks = []
         self.partial_results = {}
+        self.baselines = {}
         self.time_remaining_seconds = None
         self.vm_target = vm_id
 
@@ -278,6 +279,49 @@ class SessionContext:
         )
         return deepcopy(self.partial_results[task_id])
 
+    def capture_baseline(
+        self,
+        task_id,
+        original=None,
+        expected=None,
+        validation_commands=None,
+        services=None,
+        networkmanager_connections=None,
+        mounts=None,
+        lvm=None,
+        swap=None,
+        firewall=None,
+        selinux=None,
+        timers=None,
+        vm_target=None,
+    ):
+        """Capture the pre-task state and expected post-task state."""
+        baseline = {
+            "task_id": task_id,
+            "original": deepcopy(original or {}),
+            "expected": deepcopy(expected or {}),
+            "validation_commands": list(validation_commands or []),
+            "services": deepcopy(services or []),
+            "networkmanager_connections": deepcopy(
+                networkmanager_connections or []
+            ),
+            "mounts": deepcopy(mounts or []),
+            "lvm": deepcopy(lvm or {}),
+            "swap": deepcopy(swap or {}),
+            "firewall": deepcopy(firewall or {}),
+            "selinux": deepcopy(selinux or {}),
+            "timers": deepcopy(timers or []),
+            "vm_target": vm_target or self.vm_target,
+            "validate_after_reboot": bool(
+                self.requires_persistence if hasattr(self, "requires_persistence")
+                else True
+            ),
+            "captured_at": self._now(),
+        }
+
+        self.baselines[task_id] = baseline
+        return deepcopy(baseline)
+
     def set_time_remaining(self, seconds):
         """Store the remaining session time in seconds."""
         self.time_remaining_seconds = (
@@ -301,6 +345,7 @@ class SessionContext:
             "saved_at": self._now(),
             "generated_tasks": deepcopy(self.generated_tasks),
             "partial_results": deepcopy(self.partial_results),
+            "baselines": deepcopy(self.baselines),
             "time_remaining_seconds": self.time_remaining_seconds,
             "vm_target": self.vm_target,
         }
@@ -366,6 +411,7 @@ class SessionContext:
             "task_history": deepcopy(self.task_history),
             "generated_tasks": deepcopy(self.generated_tasks),
             "partial_results": deepcopy(self.partial_results),
+            "baselines": deepcopy(self.baselines),
             "time_remaining_seconds": self.time_remaining_seconds,
             "vm_target": self.vm_target,
         }
@@ -412,6 +458,9 @@ class SessionContext:
         )
         context.partial_results = deepcopy(
             data.get("partial_results", {})
+        )
+        context.baselines = deepcopy(
+            data.get("baselines", {})
         )
         context.time_remaining_seconds = data.get(
             "time_remaining_seconds"
