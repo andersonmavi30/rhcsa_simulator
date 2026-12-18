@@ -279,6 +279,12 @@ class PracticeSession:
             objective=getattr(task, "objective", None),
             task_source=getattr(task, "task_source", None),
         )
+        self.context.record_generated_task(
+            task.id,
+            getattr(task, "params", {}),
+            vm_target=getattr(task, "vm_id", None),
+        )
+        self.context.save_recovery_checkpoint()
 
     def _run_practice_task(self, task, current, total):
         """Run a single practice task with ResultsDB tracking."""

@@ -56,6 +56,12 @@ class SessionContext:
         self.current_task = None
         self.task_history = []
 
+        # 2H.2 recovery state
+        self.generated_tasks = []
+        self.partial_results = {}
+        self.time_remaining_seconds = None
+        self.vm_target = vm_id
+
     @staticmethod
     def _now():
         return datetime.now(timezone.utc).isoformat()
@@ -249,6 +255,100 @@ class SessionContext:
         if self.finished_at is None:
             self.finished_at = self._now()
 
+    def record_generated_task(self, task_id, params=None, vm_target=None):
+        """Record a generated task and its parameters without duplicating it."""
+        record = {
+            "task_id": task_id,
+            "params": deepcopy(params or {}),
+            "vm_target": vm_target or self.vm_target,
+        }
+
+        for existing in self.generated_tasks:
+            if existing.get("task_id") == task_id:
+                existing.update(record)
+                return deepcopy(existing)
+
+        self.generated_tasks.append(record)
+        return deepcopy(record)
+
+    def record_partial_result(self, task_id, result):
+        """Store the latest partial result for a task."""
+        self.partial_results[task_id] = deepcopy(
+            result.to_dict() if hasattr(result, "to_dict") else result
+        )
+        return deepcopy(self.partial_results[task_id])
+
+    def set_time_remaining(self, seconds):
+        """Store the remaining session time in seconds."""
+        self.time_remaining_seconds = (
+            None if seconds is None else max(0, int(seconds))
+        )
+
+    def save_recovery_checkpoint(self, path=None):
+        """Write an atomic JSON checkpoint for post-reboot recovery."""
+        import json
+        import os
+        from pathlib import Path
+
+        target = Path(path or "data/session_recovery") / (
+            f"{self.session_id}.json"
+        )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = target.with_suffix(".json.tmp")
+
+        payload = self.to_dict()
+        payload["recovery"] = {
+            "saved_at": self._now(),
+            "generated_tasks": deepcopy(self.generated_tasks),
+            "partial_results": deepcopy(self.partial_results),
+            "time_remaining_seconds": self.time_remaining_seconds,
+            "vm_target": self.vm_target,
+        }
+
+        temporary.write_text(
+            json.dumps(payload, indent=2, sort_keys=True),
+            encoding="utf-8",
+        )
+        os.replace(temporary, target)
+        return str(target)
+
+    @classmethod
+    def load_recovery_checkpoint(cls, session_id, path=None):
+        """Load a previously saved recovery checkpoint."""
+        import json
+        from pathlib import Path
+
+        target = Path(path or "data/session_recovery") / (
+            f"{session_id}.json"
+        )
+        if not target.exists():
+            return None
+
+        payload = json.loads(target.read_text(encoding="utf-8"))
+        context = cls.from_dict(payload)
+        recovery = payload.get("recovery", {})
+
+        context.generated_tasks = deepcopy(
+            recovery.get("generated_tasks", [])
+        )
+        context.partial_results = deepcopy(
+            recovery.get("partial_results", {})
+        )
+        context.time_remaining_seconds = recovery.get(
+            "time_remaining_seconds"
+        )
+        context.vm_target = recovery.get("vm_target", context.vm_id)
+        return context
+
+    def clear_recovery_checkpoint(self, path=None):
+        """Delete this session's recovery checkpoint after completion."""
+        from pathlib import Path
+
+        target = Path(path or "data/session_recovery") / (
+            f"{self.session_id}.json"
+        )
+        target.unlink(missing_ok=True)
+
     def to_dict(self):
         """Return a JSON-serializable snapshot of this context."""
         return {
@@ -264,6 +364,10 @@ class SessionContext:
             "completed_task_ids": list(self.completed_task_ids),
             "current_task": deepcopy(self.current_task),
             "task_history": deepcopy(self.task_history),
+            "generated_tasks": deepcopy(self.generated_tasks),
+            "partial_results": deepcopy(self.partial_results),
+            "time_remaining_seconds": self.time_remaining_seconds,
+            "vm_target": self.vm_target,
         }
 
     @classmethod
@@ -303,5 +407,15 @@ class SessionContext:
         context.task_history = deepcopy(
             data.get("task_history", [])
         )
+        context.generated_tasks = deepcopy(
+            data.get("generated_tasks", [])
+        )
+        context.partial_results = deepcopy(
+            data.get("partial_results", {})
+        )
+        context.time_remaining_seconds = data.get(
+            "time_remaining_seconds"
+        )
+        context.vm_target = data.get("vm_target", context.vm_id)
 
         return context

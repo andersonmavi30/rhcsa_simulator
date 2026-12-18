@@ -291,6 +291,12 @@ class AdaptiveMode:
             objective=getattr(task, "objective", None),
             task_source=getattr(task, "task_source", None),
         )
+        self.context.record_generated_task(
+            task.id,
+            getattr(task, "params", {}),
+            vm_target=getattr(task, "vm_id", None),
+        )
+        self.context.save_recovery_checkpoint()
 
         time.sleep(1)
 
@@ -366,6 +372,8 @@ class AdaptiveMode:
             score=result.score,
             max_score=result.max_score,
         )
+        self.context.record_partial_result(task.id, result)
+        self.context.save_recovery_checkpoint()
 
         # Display result.
         print()
