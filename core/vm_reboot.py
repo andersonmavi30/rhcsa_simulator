@@ -9,6 +9,7 @@ Safety rules:
 - Reconnection uses timeout and bounded retries.
 """
 
+import hashlib
 import socket
 import time
 
@@ -20,6 +21,16 @@ class VMRebootError(RuntimeError):
 
 
 class VMRebootController:
+    STATES = (
+        "pending",
+        "reboot_requested",
+        "waiting_for_ssh",
+        "system_ready",
+        "validation_started",
+        "validation_complete",
+        "failed",
+    )
+
     def __init__(
         self,
         connect_timeout=15,
@@ -99,6 +110,125 @@ class VMRebootController:
             raise VMRebootError(
                 f"Laboratory VM is not reachable over SSH: {user}@{host}"
             )
+
+    def wait_for_vm_ready(
+        self,
+        target,
+        expected_hostname=None,
+        expected_fingerprint=None,
+    ):
+        """Wait for SSH and validate the expected laboratory VM identity."""
+        started = time.monotonic()
+        states = ["pending"]
+        host, user = self._registered_target(target)
+        self._reject_local_host(host)
+
+        states.append("waiting_for_ssh")
+        attempts = 0
+
+        while (
+            time.monotonic() - started < self.boot_timeout
+            and attempts < self.max_retries
+        ):
+            attempts += 1
+            time.sleep(self.retry_interval)
+
+            if not lab_machine.key_works(
+                host=host,
+                user=user,
+                timeout=self.connect_timeout,
+            ):
+                continue
+
+            states.append("system_ready")
+            ok, values, output = lab_machine.read_values(
+                """
+                printf 'HOSTNAME=%s\\n' "$(hostname -f 2>/dev/null || hostname)"
+                printf 'MACHINE_ID=%s\\n' "$(cat /etc/machine-id 2>/dev/null)"
+                printf 'SYSTEM_STATE=%s\\n' "$(systemctl is-system-running 2>/dev/null)"
+                """,
+                host=host,
+                user=user,
+                timeout=self.connect_timeout,
+            )
+
+            if not ok:
+                continue
+
+            states.append("validation_started")
+            hostname = values.get("HOSTNAME", "")
+            machine_id = values.get("MACHINE_ID", "")
+            system_state = values.get("SYSTEM_STATE", "")
+
+            if expected_hostname and hostname != expected_hostname:
+                states.append("failed")
+                return {
+                    "success": False,
+                    "state": "failed",
+                    "error": "Hostname mismatch",
+                    "hostname": hostname,
+                    "expected_hostname": expected_hostname,
+                    "attempts": attempts,
+                    "duration_seconds": round(
+                        time.monotonic() - started, 2
+                    ),
+                    "states": states,
+                }
+
+            fingerprint = hashlib.sha256(
+                machine_id.encode("utf-8")
+            ).hexdigest() if machine_id else None
+
+            if (
+                expected_fingerprint
+                and fingerprint != expected_fingerprint
+            ):
+                states.append("failed")
+                return {
+                    "success": False,
+                    "state": "failed",
+                    "error": "VM fingerprint mismatch",
+                    "fingerprint": fingerprint,
+                    "attempts": attempts,
+                    "duration_seconds": round(
+                        time.monotonic() - started, 2
+                    ),
+                    "states": states,
+                }
+
+            if system_state not in {
+                "running",
+                "degraded",
+            }:
+                continue
+
+            states.append("validation_complete")
+            return {
+                "success": True,
+                "state": "validation_complete",
+                "host": host,
+                "user": user,
+                "hostname": hostname,
+                "fingerprint": fingerprint,
+                "system_state": system_state,
+                "attempts": attempts,
+                "duration_seconds": round(
+                    time.monotonic() - started, 2
+                ),
+                "states": states,
+            }
+
+        states.append("failed")
+        return {
+            "success": False,
+            "state": "failed",
+            "error": "VM did not become ready before timeout",
+            "attempts": attempts,
+            "duration_seconds": round(
+                time.monotonic() - started, 2
+            ),
+            "states": states,
+        }
 
     def reboot_registered_vm(self, target, context=None):
         """Safely reboot the registered remote laboratory VM."""
