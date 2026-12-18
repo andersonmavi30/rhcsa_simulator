@@ -137,6 +137,51 @@ class BaseTask(ABC):
         """
         return self.validate()
 
+    def get_persistence_contract(
+        self,
+        session_id=None,
+        expected_state=None,
+        score_before_reboot=None,
+        setup_state=None,
+        fault_state=None,
+        device=None,
+        vm_target=None,
+    ):
+        """Return the formal persistence contract for this task.
+
+        This method only returns metadata; it does not reboot or modify state.
+        """
+        if self.requires_reboot:
+            persistence_class = "persistent_with_reboot"
+        elif self.requires_persistence:
+            persistence_class = "persistent_without_reboot"
+        else:
+            persistence_class = "runtime_only"
+
+        if self.requires_lab_machine or self.requires_nfs_server:
+            persistence_class = "remote"
+
+        return {
+            "task_id": self.id,
+            "session_id": session_id,
+            "persistence_class": persistence_class,
+            "requires_persistence": bool(self.requires_persistence),
+            "requires_reboot": bool(self.requires_reboot),
+            "runtime_validator": "validate",
+            "post_reboot_validator": "validate_persistence",
+            "persistence_checks": list(self.persistence_checks),
+            "expected_state": expected_state,
+            "score_before_reboot": score_before_reboot,
+            "setup_state": setup_state,
+            "fault_state": fault_state,
+            "device": device,
+            "vm_target": vm_target,
+            "disk_slots": self.disk_slots,
+            "requires_lab_machine": bool(self.requires_lab_machine),
+            "requires_nfs_server": bool(self.requires_nfs_server),
+            "required_packages": list(self.required_packages),
+        }
+
     def get_description(self):
         return self.description
 
@@ -164,6 +209,9 @@ class BaseTask(ABC):
             "hints": self.hints,
             "exam_domain": self.exam_domain,
             "requires_persistence": self.requires_persistence,
+            "requires_reboot": self.requires_reboot,
+            "persistence_checks": list(self.persistence_checks),
+            "persistence_contract": self.get_persistence_contract(),
             "tags": self.tags,
             "exam_tips": self.exam_tips,
             "exam_eligible": getattr(self, "exam_eligible", True),
