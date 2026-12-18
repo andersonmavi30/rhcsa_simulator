@@ -12,6 +12,7 @@ import logging
 from core.validator import ValidationEngine, RebootResult, ValidationResult
 from validators.safe_executor import execute_safe
 from core.post_reboot_validator import get_post_reboot_validator
+from core.recovery_cleanup import get_recovery_cleanup
 
 
 logger = logging.getLogger(__name__)
@@ -194,6 +195,24 @@ class RebootEngine:
             runtime_result=runtime_result,
             baseline=baseline,
             vm_ready=vm_ready,
+        )
+
+    def cleanup_after_post_reboot(
+        self,
+        task,
+        context=None,
+        post_reboot_validation_complete=False,
+        abort=False,
+    ):
+        """Clean task state only after post-reboot grading is complete."""
+        cleanup = get_recovery_cleanup()
+        return cleanup.cleanup(
+            task=task,
+            context=context,
+            post_reboot_validation_complete=(
+                post_reboot_validation_complete
+            ),
+            abort=abort,
         )
 
     def get_reboot_report(self, reboot_result, tasks):
