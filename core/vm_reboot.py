@@ -10,6 +10,7 @@ Safety rules:
 """
 
 import hashlib
+import ipaddress
 import socket
 import time
 
@@ -82,6 +83,11 @@ class VMRebootController:
             )
 
         try:
+            target_ip = ipaddress.ip_address(host)
+        except ValueError:
+            target_ip = None
+
+        try:
             local_addresses = {
                 info[4][0]
                 for info in socket.getaddrinfo(
@@ -89,10 +95,15 @@ class VMRebootController:
                     None,
                 )
             }
-            target_addresses = {
-                info[4][0]
-                for info in socket.getaddrinfo(host, None)
-            }
+
+            if target_ip is not None:
+                target_addresses = {str(target_ip)}
+            else:
+                target_addresses = {
+                    info[4][0]
+                    for info in socket.getaddrinfo(host, None)
+                }
+
         except socket.gaierror:
             return
 
@@ -175,9 +186,13 @@ class VMRebootController:
                     "states": states,
                 }
 
-            fingerprint = hashlib.sha256(
-                machine_id.encode("utf-8")
-            ).hexdigest() if machine_id else None
+            fingerprint = (
+                hashlib.sha256(
+                    machine_id.encode("utf-8")
+                ).hexdigest()
+                if machine_id
+                else None
+            )
 
             if (
                 expected_fingerprint
@@ -240,7 +255,6 @@ class VMRebootController:
         if context is not None:
             checkpoint = context.save_recovery_checkpoint()
 
-        # The connection may close before systemctl returns; that is expected.
         return_code, output = lab_machine.run(
             "systemctl reboot",
             host=host,
