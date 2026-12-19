@@ -72,7 +72,6 @@ class VMRebootController:
     def _reject_local_host(self, host):
         local_names = {
             socket.gethostname(),
-            socket.getfqdn(),
             "localhost",
             "127.0.0.1",
             "::1",
