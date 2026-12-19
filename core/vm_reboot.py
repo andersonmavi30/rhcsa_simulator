@@ -178,7 +178,7 @@ class VMRebootController:
                 timeout=self.connect_timeout,
             )
 
-            if not ok:
+            if not ok and not values:
                 continue
 
             states.append("validation_started")
