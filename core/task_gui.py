@@ -97,8 +97,8 @@ def _domain_name(task):
 
 def _local_host():
     try:
-        name = socket.getfqdn()
-        return name if name and name != 'localhost' else socket.gethostname()
+        name = socket.gethostname()
+        return name if name and name != 'localhost' else 'this system'
     except Exception:
         return 'this system'
 
