@@ -110,8 +110,10 @@ class ExamSession:
 
             chapters = get_study_progress().get_studied_chapters()
             if not get_categories_for_chapters(chapters):
-                print("Study a mapped topic in Learn before starting a progressive exam.")
-                return None
+                print(
+                    "Warning: no mapped topic studied yet; "
+                    "generating a progressive exam anyway."
+                )
 
         # Start from a clean box.
         task_env.session_reset()
