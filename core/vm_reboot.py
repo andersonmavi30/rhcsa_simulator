@@ -12,6 +12,7 @@ Safety rules:
 import hashlib
 import ipaddress
 import socket
+import subprocess
 import time
 
 from core import lab_machine
@@ -88,13 +89,23 @@ class VMRebootController:
             target_ip = None
 
         try:
-            local_addresses = {
-                info[4][0]
-                for info in socket.getaddrinfo(
-                    socket.gethostname(),
-                    None,
-                )
-            }
+            result = subprocess.run(
+                ["ip", "-o", "addr", "show"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=3,
+            )
+
+            local_addresses = set()
+
+            for line in result.stdout.splitlines():
+                parts = line.split()
+
+                for index, value in enumerate(parts):
+                    if value in {"inet", "inet6"} and index + 1 < len(parts):
+                        address = parts[index + 1].split("/", 1)[0]
+                        local_addresses.add(address)
 
             if target_ip is not None:
                 target_addresses = {str(target_ip)}
@@ -104,7 +115,11 @@ class VMRebootController:
                     for info in socket.getaddrinfo(host, None)
                 }
 
-        except socket.gaierror:
+        except (
+            OSError,
+            subprocess.SubprocessError,
+            socket.gaierror,
+        ):
             return
 
         if local_addresses.intersection(target_addresses):
@@ -152,6 +167,7 @@ class VMRebootController:
                 continue
 
             states.append("system_ready")
+
             ok, values, output = lab_machine.read_values(
                 """
                 printf 'HOSTNAME=%s\\n' "$(hostname -f 2>/dev/null || hostname)"
@@ -167,12 +183,14 @@ class VMRebootController:
                 continue
 
             states.append("validation_started")
+
             hostname = values.get("HOSTNAME", "")
             machine_id = values.get("MACHINE_ID", "")
             system_state = values.get("SYSTEM_STATE", "")
 
             if expected_hostname and hostname != expected_hostname:
                 states.append("failed")
+
                 return {
                     "success": False,
                     "state": "failed",
@@ -181,7 +199,8 @@ class VMRebootController:
                     "expected_hostname": expected_hostname,
                     "attempts": attempts,
                     "duration_seconds": round(
-                        time.monotonic() - started, 2
+                        time.monotonic() - started,
+                        2,
                     ),
                     "states": states,
                 }
@@ -199,6 +218,7 @@ class VMRebootController:
                 and fingerprint != expected_fingerprint
             ):
                 states.append("failed")
+
                 return {
                     "success": False,
                     "state": "failed",
@@ -206,7 +226,8 @@ class VMRebootController:
                     "fingerprint": fingerprint,
                     "attempts": attempts,
                     "duration_seconds": round(
-                        time.monotonic() - started, 2
+                        time.monotonic() - started,
+                        2,
                     ),
                     "states": states,
                 }
@@ -218,6 +239,7 @@ class VMRebootController:
                 continue
 
             states.append("validation_complete")
+
             return {
                 "success": True,
                 "state": "validation_complete",
@@ -228,19 +250,22 @@ class VMRebootController:
                 "system_state": system_state,
                 "attempts": attempts,
                 "duration_seconds": round(
-                    time.monotonic() - started, 2
+                    time.monotonic() - started,
+                    2,
                 ),
                 "states": states,
             }
 
         states.append("failed")
+
         return {
             "success": False,
             "state": "failed",
             "error": "VM did not become ready before timeout",
             "attempts": attempts,
             "duration_seconds": round(
-                time.monotonic() - started, 2
+                time.monotonic() - started,
+                2,
             ),
             "states": states,
         }
@@ -252,6 +277,7 @@ class VMRebootController:
         self._assert_lab_connectivity(host, user)
 
         checkpoint = None
+
         if context is not None:
             checkpoint = context.save_recovery_checkpoint()
 
@@ -270,7 +296,10 @@ class VMRebootController:
         deadline = time.monotonic() + self.boot_timeout
         attempts = 0
 
-        while time.monotonic() < deadline and attempts < self.max_retries:
+        while (
+            time.monotonic() < deadline
+            and attempts < self.max_retries
+        ):
             attempts += 1
             time.sleep(self.retry_interval)
 
