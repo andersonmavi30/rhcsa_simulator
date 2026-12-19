@@ -13,6 +13,7 @@ from core.validator import ValidationEngine, RebootResult, ValidationResult
 from validators.safe_executor import execute_safe
 from core.post_reboot_validator import get_post_reboot_validator
 from core.recovery_cleanup import get_recovery_cleanup
+from core.reboot_policy import get_reboot_policy
 
 
 logger = logging.getLogger(__name__)
@@ -180,6 +181,10 @@ class RebootEngine:
             if execute_safe(['test', '-f', cfg]).success:
                 return True
         return False
+
+    def get_mode_policy(self, mode):
+        """Return the reboot policy for a simulator mode."""
+        return get_reboot_policy(mode)
 
     def validate_post_reboot(
         self,
