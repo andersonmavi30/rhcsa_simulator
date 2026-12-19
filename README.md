@@ -664,3 +664,21 @@ Documentation:
 - [Exam-version matrix](docs/exam-versions.md)
 
 Support the project: [Ko-fi](https://ko-fi.com/andersonmavi30)
+
+## Persistence and three-VM recovery
+
+The simulator supports session checkpoints, task baselines, safe reboot handling and independent post-reboot validation.
+
+The recommended laboratory topology is:
+
+- VM1: simulator and control;
+- VM2: registered RHEL practice VM;
+- VM3: rescue, NFS or remote-service VM.
+
+See:
+
+- [Persistence documentation](docs/persistence.md)
+- [Three-VM topology](docs/three-vm-lab.md)
+- [Recovery manual](docs/recovery-manual.md)
+- [Persistence troubleshooting](docs/persistence-troubleshooting.md)
+- [Persistent task matrix](docs/persistent-task-matrix.md)

@@ -19,3 +19,14 @@
 - Updated project authorship to Anderson Martínez Virviescas.
 - Added Ko-fi support link: https://ko-fi.com/andersonmavi30
 - Documented the three-VM lab model.
+
+## 2H Persistence
+
+- Added persistence contracts and recovery checkpoints.
+- Added task baseline capture.
+- Added safe registered-VM reboot control.
+- Added SSH, systemd, hostname and fingerprint checks.
+- Added independent post-reboot validation.
+- Added cleanup protection until validation completes.
+- Added three-VM topology and mode-policy tests.
+- Added persistence and recovery test coverage.
