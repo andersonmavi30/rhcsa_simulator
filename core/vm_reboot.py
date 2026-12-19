@@ -158,12 +158,6 @@ class VMRebootController:
             attempts += 1
             time.sleep(self.retry_interval)
 
-            if not lab_machine.key_works(
-                host=host,
-                user=user,
-                timeout=self.connect_timeout,
-            ):
-                continue
 
             states.append("system_ready")
 
@@ -177,6 +171,9 @@ class VMRebootController:
                 user=user,
                 timeout=self.connect_timeout,
             )
+
+            if ok or values:
+                states.append("system_ready")
 
             if not ok and not values:
                 continue
