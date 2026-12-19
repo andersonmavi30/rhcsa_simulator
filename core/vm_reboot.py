@@ -171,7 +171,7 @@ class VMRebootController:
                 """
                 printf 'HOSTNAME=%s\n' "$(timeout 5 hostname -f 2>/dev/null || hostname)"
                 printf 'MACHINE_ID=%s\\n' "$(cat /etc/machine-id 2>/dev/null)"
-                printf 'SYSTEM_STATE=%s\\n' "$(systemctl is-system-running 2>/dev/null)"
+                printf 'SYSTEM_STATE=%s\n' "$(timeout 5 systemctl is-system-running 2>/dev/null)"
                 """,
                 host=host,
                 user=user,
