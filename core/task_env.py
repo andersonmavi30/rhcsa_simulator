@@ -93,6 +93,24 @@ def setup_task(task, verbose=True):
     """
     state = {'fault': False, 'setup': False}
 
+    try:
+        from core.execution_target import target_for_task
+
+        target, vm_id = target_for_task(task)
+        task.set_execution_target(target, vm_id=vm_id)
+
+        logger.info(
+            "execution target assigned: %s -> %s",
+            getattr(task, "id", "?"),
+            vm_id,
+        )
+    except Exception as exc:
+        logger.warning(
+            "could not assign execution target for %s: %s",
+            getattr(task, "id", "?"),
+            exc,
+        )
+
     if getattr(task, 'has_fault_injection', False):
         try:
             ok, msg = task.inject_fault()

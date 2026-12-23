@@ -72,6 +72,12 @@ class BaseTask(ABC):
         self.category = category
         self.difficulty = difficulty
         self.points = points
+
+        from core.execution_target import local_target
+
+        self.vm_id = "vm1"
+        self.execution_target = local_target()
+
         self.description = ""
         self.hints = []
         self.params = {}
@@ -107,7 +113,22 @@ class BaseTask(ABC):
         self.task_order = None
         self.requires_reboot = False
 
-    @abstractmethod
+   
+    def set_execution_target(self, target, vm_id=None):
+        """Assign the machine where this task must operate."""
+        self.execution_target = target
+        if vm_id is not None:
+            self.vm_id = vm_id
+        return self
+
+    def execute_command(self, command, timeout=None):
+        """Execute one command on this task's assigned target."""
+        return self.execution_target.run(command, timeout=timeout)
+
+    def execute_script(self, script, timeout=None):
+        """Execute a shell script on this task's assigned target."""
+        return self.execution_target.run_script(script, timeout=timeout)
+
     def generate(self, **params):
         """Generate task with randomized parameters. Returns self."""
         pass
