@@ -24,10 +24,13 @@ ENV/
 *.log
 data/logs/
 
-# Exam results (user data)
+# Exam results and runtime state (user data)
 data/results/*.json
 data/flagged_tasks.json
+data/session_recovery/
 data/*.db
+*.sqlite
+.pytest_cache/
 
 # OS
 .DS_Store

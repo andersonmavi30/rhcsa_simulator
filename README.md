@@ -89,15 +89,27 @@ SELinux).
   below — several troubleshooting tasks expect packages a minimal install
   doesn't ship with.
 - **Recommended lab topology — three VMs:**
-  - **VM 1 — simulator/control VM:** runs this application and the main
-    candidate workspace.
-  - **VM 2 — rescue VM:** a throwaway RHEL/Rocky/Alma VM with console access
-    for the Boot Rescue Lab and root-password recovery scenarios.
-  - **VM 3 — services/remote VM:** optional auxiliary target for NFS,
-    remote-user, hostname, timezone, and other two-node practice scenarios.
-  The simulator currently links one auxiliary machine at a time; VM 3 can
-  also host the NFS service or be used as an independent remote practice
-  target.
+  - **VM 1 — Controller (`controller` / `vm1`):** runs the simulator (CLI and
+    GUI), stores state/checkpoints, runs the validation engine, and connects to
+    VM2/VM3 over key-based SSH.
+  - **VM 2 — Practice (`practice_vm` / `vm2`):** receives all normal tasks
+    (Practice, Adaptive, Exam, Challenge, and Learn practice) and is the
+    reboot target for persistence validation.
+  - **VM 3 — Rescue/NFS (`rescue_vm` / `vm3`):** provides NFS exports and
+    auxiliary/rescue scenarios (`requires_nfs_server = True`).
+  - **Documentation index:**
+    [VM1 Controller](docs/vm1-controller.md) ·
+    [VM2 Practice](docs/vm2-practice.md) ·
+    [VM3 Rescue/NFS](docs/vm3-rescue-nfs.md) ·
+    [SSH Registration](docs/ssh-registration.md) ·
+    [NFS Setup](docs/nfs-setup.md) ·
+    [CLI](docs/cli.md) ·
+    [GUI](docs/gui.md) ·
+    [Modes](docs/modes.md) ·
+    [Persistence](docs/persistence.md) ·
+    [Task Routing Matrix](docs/task-routing-matrix.md) ·
+    [Troubleshooting](docs/troubleshooting.md) ·
+    [Three-VM Topology](docs/three-vm-lab.md)
 - **Snapshot first:** take a VM snapshot before a session so you can revert.
 - **SELinux:** leave it **Enforcing** for realistic SELinux tasks.
 - **Networking:** any NAT/bridged setup; only needed if you want the optional
