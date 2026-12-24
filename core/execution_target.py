@@ -67,6 +67,21 @@ def run_on_active_target(command, timeout=120):
     return local_target(timeout=timeout).run(command, timeout=timeout)
 
 
+def run_compat(command, capture_output=True, text=True, timeout=120, check=False):
+    """subprocess.run-compatible wrapper routed through the active ExecutionTarget."""
+    _ = (capture_output, text, check)
+    return run_on_active_target(command, timeout=timeout)
+
+
+def popen_detached(command, timeout=30):
+    """Start a detached background process on the active ExecutionTarget."""
+    target = get_active_target()
+    if target is not None and target.is_remote:
+        quoted = " ".join(target._shell_quote(part) for part in command)
+        return target.run_script(f"nohup {quoted} >/dev/null 2>&1 &", timeout=timeout)
+    return subprocess.Popen(list(command))
+
+
 @dataclass
 class ExecutionTarget:
     """Common command-execution interface for a task."""
