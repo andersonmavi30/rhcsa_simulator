@@ -36,12 +36,45 @@ Every task executes its full lifecycle against a single assigned
 | `exam` | `ExamSession._assign_execution_targets()` before setup/faults | Bound via `use_execution_target()` | Global restore on exit |
 | `challenge` | Inherits `PracticeSession._run_practice_task()` | Isolated from official Exam/Study Tracker | `task_env.session_teardown()` |
 
+## Category → Tasks → Target Matrix (Generated from `TaskRegistry`)
+
+26 categories, 204 registered tasks (`vm2` for practice, `vm3` for NFS/rescue, `vm1` fallback only when unconfigured):
+
+| Category | Tasks | Default Target(s) | Persistent | Requires Reboot | Disk Tasks |
+| --- | ---: | --- | ---: | ---: | ---: |
+| `boot` | 10 | `vm2` | 6 | 4 | 0 |
+| `boot_recovery` | 6 | `vm2` | 2 | 5 | 0 |
+| `containers` | 8 | `vm2` | 4 | 0 | 0 |
+| `essential_tools` | 12 | `vm2` | 0 | 0 | 0 |
+| `filesystems` | 6 | `vm2` | 1 | 0 | 6 |
+| `firewall` | 10 | `vm2` | 8 | 0 | 0 |
+| `flatpak` | 5 | `vm2` | 1 | 0 | 0 |
+| `journalctl` | 4 | `vm2` | 1 | 0 | 0 |
+| `lvm` | 10 | `vm2` | 9 | 0 | 10 |
+| `network_storage` | 4 | `vm3` | 3 | 0 | 0 |
+| `networking` | 15 | `vm2` | 10 | 0 | 0 |
+| `packages` | 8 | `vm2` | 0 | 0 | 0 |
+| `partitioning` | 5 | `vm2` | 1 | 0 | 5 |
+| `permissions` | 9 | `vm2` | 1 | 0 | 0 |
+| `processes` | 9 | `vm2` | 0 | 0 | 0 |
+| `repos` | 6 | `vm2` | 5 | 0 | 0 |
+| `scheduling` | 7 | `vm2` | 5 | 0 | 0 |
+| `scripting` | 6 | `vm2` | 0 | 0 | 0 |
+| `selinux` | 9 | `vm2` | 6 | 0 | 0 |
+| `services` | 11 | `vm2` | 6 | 0 | 0 |
+| `ssh` | 7 | `vm2` | 0 | 0 | 0 |
+| `swap` | 3 | `vm2` | 3 | 0 | 1 |
+| `systemd_timers` | 8 | `vm2` | 6 | 0 | 0 |
+| `time_services` | 6 | `vm2` | 1 | 0 | 0 |
+| `troubleshooting` | 7 | `vm2` | 0 | 0 | 0 |
+| `users_groups` | 13 | `vm2` | 9 | 0 | 0 |
+
 ## Verification
 
 Run the routing, persistence, reboot, mode, and category suites:
 
 ```bash
-pytest tests/unit/test_execution_target.py tests/unit/test_safe_executor.py tests/unit/test_phase_a_persistence.py tests/unit/test_phase_a_modes.py tests/unit/test_phase_a_categories.py
+pytest tests/unit/test_execution_target.py tests/unit/test_safe_executor.py tests/unit/test_phase_a_persistence.py tests/unit/test_phase_a_modes.py tests/unit/test_phase_a_categories.py tests/unit/test_step4_modes_audit.py tests/unit/test_step5_category_audit.py
 ```
 
 ## Live 3-VM Validation Checklist (Run on VM1 -> VM2/VM3)
