@@ -110,6 +110,11 @@ def _target_host(task):
     node1.domain14.example.com"), so tasks that run against the optional lab
     machine are grouped separately from the ones on this box.
     """
+    target = getattr(task, 'execution_target', None)
+    if target is not None and getattr(target, 'is_remote', False):
+        host = getattr(target, 'host', None)
+        if host:
+            return host
     if getattr(task, 'requires_lab_machine', False):
         try:
             from core import lab_machine
@@ -174,6 +179,7 @@ def build_state(tasks, remaining_seconds=None):
             'domain_name': _domain_name(task),
             'category': _category_label(task),
             'host': _target_host(task),
+            'vm_id': getattr(task, 'vm_id', None),
             'done': m['done'],
             'revisit': m['revisit'],
         })
