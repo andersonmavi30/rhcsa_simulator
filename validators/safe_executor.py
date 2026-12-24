@@ -90,7 +90,16 @@ class SafeCommandExecutor:
         logger.debug(f"Executing command: {' '.join(command)}")
 
         try:
-            # Execute command with timeout
+            # If a remote ExecutionTarget is active for the current task
+            # lifecycle, route the already-validated read-only command over
+            # SSH instead of running it locally on VM1 (the controller).
+            from core.execution_target import get_active_target
+
+            active_target = get_active_target()
+            if active_target is not None and active_target.is_remote:
+                return active_target.run(command, timeout=exec_timeout)
+
+            # Execute command locally with timeout
             result = subprocess.run(
                 command,
                 capture_output=capture_output,

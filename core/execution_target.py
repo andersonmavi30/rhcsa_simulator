@@ -6,11 +6,65 @@ The local target preserves the existing behavior. The remote target sends
 scripts through core.lab_machine using key-based SSH.
 """
 
+import contextlib
+import contextvars
+import shlex
 import subprocess
 from dataclasses import dataclass
 from typing import Optional
 
 from validators.safe_executor import ExecutionResult
+
+
+TARGET_ROLES = {
+    "controller": "vm1",
+    "practice_vm": "vm2",
+    "rescue_vm": "vm3",
+}
+
+_active_target: contextvars.ContextVar = contextvars.ContextVar(
+    "rhcsa_active_execution_target",
+    default=None,
+)
+
+
+def get_active_target():
+    """Return the active ExecutionTarget for the current execution context."""
+    return _active_target.get()
+
+
+def set_active_target(target):
+    """Set the active ExecutionTarget and return a reset token."""
+    return _active_target.set(target)
+
+
+def reset_active_target(token):
+    """Restore the previous active ExecutionTarget using a context token."""
+    _active_target.reset(token)
+
+
+@contextlib.contextmanager
+def use_execution_target(target):
+    """Run a block with `target` as the active ExecutionTarget.
+
+    Passing None leaves the current active target unchanged.
+    """
+    if target is None:
+        yield None
+        return
+    token = _active_target.set(target)
+    try:
+        yield target
+    finally:
+        _active_target.reset(token)
+
+
+def run_on_active_target(command, timeout=120):
+    """Execute a command on the active ExecutionTarget, defaulting to local."""
+    target = get_active_target()
+    if target is not None:
+        return target.run(command, timeout=timeout)
+    return local_target(timeout=timeout).run(command, timeout=timeout)
 
 
 @dataclass
@@ -115,7 +169,16 @@ class ExecutionTarget:
         exec_timeout = timeout or self.timeout
 
         if isinstance(command, str):
-            command_list = command.split()
+            try:
+                command_list = shlex.split(command)
+            except ValueError as exc:
+                return ExecutionResult(
+                    returncode=-1,
+                    stdout="",
+                    stderr=str(exc),
+                    success=False,
+                    error_message=str(exc),
+                )
         else:
             command_list = list(command)
 
@@ -239,7 +302,15 @@ def target_for_task(task, timeout=120):
     """
     from core import lab_machine, nfs_server
 
-    if getattr(task, "requires_nfs_server", False):
+    explicit_role = getattr(task, "execution_role", None)
+    if explicit_role == "controller":
+        return local_target(timeout=timeout), "vm1"
+
+    wants_rescue = (
+        explicit_role == "rescue_vm"
+        or getattr(task, "requires_nfs_server", False)
+    )
+    if wants_rescue:
         nfs_cfg = nfs_server.load_config() or {}
 
         if nfs_cfg.get("local"):

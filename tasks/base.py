@@ -42,6 +42,11 @@ class BaseTask(ABC):
     # True for tasks that mount or automount from a real NFS server.
     requires_nfs_server = False
 
+    # Logical target role: "controller" (VM1), "practice_vm" (VM2), or
+    # "rescue_vm" (VM3). When None, resolves from requires_nfs_server and
+    # configured lab hosts.
+    execution_role = None
+
     # Mode and provenance metadata.
     #
     # exam_eligible:
@@ -128,6 +133,19 @@ class BaseTask(ABC):
     def execute_script(self, script, timeout=None):
         """Execute a shell script on this task's assigned target."""
         return self.execution_target.run_script(script, timeout=timeout)
+
+    def safe_command(self, command, timeout=None):
+        """Execute a read-only validated command on this task's assigned target."""
+        return self.execution_target.safe_command(command, timeout=timeout)
+
+    def get_execution_role(self):
+        """Return the logical target role: controller, practice_vm, or rescue_vm."""
+        explicit = getattr(self, "execution_role", None)
+        if explicit in ("controller", "practice_vm", "rescue_vm"):
+            return explicit
+        if getattr(self, "requires_nfs_server", False):
+            return "rescue_vm"
+        return "practice_vm"
 
     def generate(self, **params):
         """Generate task with randomized parameters. Returns self."""
