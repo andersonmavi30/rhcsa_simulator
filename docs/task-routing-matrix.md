@@ -26,12 +26,22 @@ Every task executes its full lifecycle against a single assigned
 - `validators/safe_executor.py` validates every command with `SafeCommandExecutor._validate_command_security()` and routes approved commands to the active remote target instead of local `subprocess.run()`.
 - CLI and GUI (`core/panel_control.py`) share the same session validation path: the GUI sets `submit_requested` and the main thread grades through `ValidationEngine`.
 
+## Five-Mode Routing Summary
+
+| Mode | Target Assignment | Baseline & Validation | Cleanup |
+| --- | --- | --- | --- |
+| `learn` | `PracticeSession._run_practice_task()` -> `task_env.setup_task()` | Same `ExecutionTarget` | `task_env.session_teardown()` |
+| `practice` | `task_env.setup_task()` before `_start_context_task()` | `vm_id` recorded in `start_task`, `baselines`, and `persistence_contract` | `task_env.session_teardown()` |
+| `adaptive` | `task_env.setup_task()` per task | Fresh target per task (no leak) | `task_env.session_teardown()` |
+| `exam` | `ExamSession._assign_execution_targets()` before setup/faults | Bound via `use_execution_target()` | Global restore on exit |
+| `challenge` | Inherits `PracticeSession._run_practice_task()` | Isolated from official Exam/Study Tracker | `task_env.session_teardown()` |
+
 ## Verification
 
-Run the routing and isolation suite:
+Run the routing, persistence, reboot, mode, and category suites:
 
 ```bash
-pytest tests/unit/test_execution_target.py tests/unit/test_safe_executor.py
+pytest tests/unit/test_execution_target.py tests/unit/test_safe_executor.py tests/unit/test_phase_a_persistence.py tests/unit/test_phase_a_modes.py tests/unit/test_phase_a_categories.py
 ```
 
 ## Live 3-VM Validation Checklist (Run on VM1 -> VM2/VM3)

@@ -29,3 +29,11 @@ Persistence classes:
 - `persistent_without_reboot`
 - `persistent_with_reboot`
 - `remote`
+
+## Remote Execution Guarantees
+
+- `SessionContext.capture_task_baseline()` executes read-only probe commands via `execute_safe()` inside `use_execution_target()`, storing `vm_target`, `original`, `expected`, and `validation_commands` without reading VM1's local state.
+- `SessionContext.load_recovery_checkpoint()` restores `baselines` alongside `generated_tasks`, `partial_results`, `time_remaining_seconds`, and `vm_target`.
+- `RebootEngine.simulate_reboot(..., target=target)` runs boot-critical checks on the assigned target.
+- `PostRebootValidator` classifies SSH/timeout/connectivity errors as `vm_unavailable` rather than `configuration_lost`.
+- `RecoveryCleanup` preserves the recovery checkpoint when teardown fails so recovery can be retried after connectivity returns.
