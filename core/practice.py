@@ -272,21 +272,23 @@ class PracticeSession:
 
     def _start_context_task(self, task):
         """Start SessionContext evidence collection for one task."""
+        vm_id = getattr(task, "vm_id", None)
         self.context.start_task(
             task_id=task.id,
             category=getattr(task, "category", None),
             chapter=getattr(task, "chapter", None),
             objective=getattr(task, "objective", None),
             task_source=getattr(task, "task_source", None),
+            vm_id=vm_id,
         )
         self.context.record_generated_task(
             task.id,
             getattr(task, "params", {}),
-            vm_target=getattr(task, "vm_id", None),
+            vm_target=vm_id,
         )
         self.context.save_recovery_checkpoint()
         contract = (
-            task.get_persistence_contract()
+            task.get_persistence_contract(vm_target=vm_id)
             if hasattr(task, "get_persistence_contract")
             else {}
         )
