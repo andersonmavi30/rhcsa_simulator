@@ -371,9 +371,9 @@ class RemoveKernelParameterTask(BaseTask):
         return self
 
     def inject_fault(self):
-        import subprocess as _sp
+        from core.execution_target import run_compat as _target_run
         param = self.parameter
-        r = _sp.run(['grubby', '--args', param, '--update-kernel=ALL'], capture_output=True)
+        r = _target_run(['grubby', '--args', param, '--update-kernel=ALL'], capture_output=True)
         if r.returncode != 0:
             return False, f"grubby failed: {r.stderr.decode().strip()}"
         from tasks.troubleshooting import save_fault_state
@@ -381,9 +381,9 @@ class RemoveKernelParameterTask(BaseTask):
         return True, f"Added kernel parameter '{param}' via grubby"
 
     def restore_fault(self):
-        import subprocess as _sp
+        from core.execution_target import run_compat as _target_run
         param = self.parameter
-        _sp.run(['grubby', '--remove-args', param, '--update-kernel=ALL'], capture_output=True)
+        _target_run(['grubby', '--remove-args', param, '--update-kernel=ALL'], capture_output=True)
         from tasks.troubleshooting import clear_fault_state
         clear_fault_state()
         return True, f"Removed kernel parameter '{param}'"
@@ -540,16 +540,16 @@ class BootTroubleshootingTask(BaseTask):
         return self
 
     def inject_fault(self):
-        import subprocess as _sp
+        from core.execution_target import run_compat as _target_run
         s = self._scenario
 
         # Save current state
-        cur_target = _sp.run(['systemctl', 'get-default'], capture_output=True, text=True).stdout.strip()
-        r = _sp.run(['grep', 'GRUB_TIMEOUT=', '/etc/default/grub'], capture_output=True, text=True)
+        cur_target = _target_run(['systemctl', 'get-default'], capture_output=True, text=True).stdout.strip()
+        r = _target_run(['grep', 'GRUB_TIMEOUT=', '/etc/default/grub'], capture_output=True, text=True)
         cur_timeout_line = r.stdout.strip() if r.returncode == 0 else ''
 
         # Set wrong target
-        _sp.run(['systemctl', 'set-default', s['inject_target']], capture_output=True)
+        _target_run(['systemctl', 'set-default', s['inject_target']], capture_output=True)
 
         # Set wrong timeout in /etc/default/grub
         with open('/etc/default/grub') as f:
@@ -561,15 +561,15 @@ class BootTroubleshootingTask(BaseTask):
 
         # Manipulate kernel parameter
         if s.get('add_param'):
-            _sp.run(['grubby', '--args', s['add_param'], '--update-kernel=ALL'], capture_output=True)
+            _target_run(['grubby', '--args', s['add_param'], '--update-kernel=ALL'], capture_output=True)
         if s.get('remove_param'):
-            _sp.run(['grubby', '--remove-args', s['remove_param'], '--update-kernel=ALL'], capture_output=True)
+            _target_run(['grubby', '--remove-args', s['remove_param'], '--update-kernel=ALL'], capture_output=True)
 
         # Regenerate GRUB so the injected state is applied. On RHEL 9/10 the boot
         # layout is unified: /boot/grub2/grub.cfg is canonical for both BIOS and
         # UEFI (the EFI grub.cfg is only a stub that loads it).
         grub_cfg = '/boot/grub2/grub.cfg'
-        _sp.run(['grub2-mkconfig', '-o', grub_cfg], capture_output=True)
+        _target_run(['grub2-mkconfig', '-o', grub_cfg], capture_output=True)
 
         from tasks.troubleshooting import save_fault_state
         save_fault_state(self.id, {
@@ -583,7 +583,7 @@ class BootTroubleshootingTask(BaseTask):
                       f"kernel param changes applied")
 
     def restore_fault(self):
-        import subprocess as _sp
+        from core.execution_target import run_compat as _target_run
         import re
         from tasks.troubleshooting import load_fault_state, clear_fault_state
 
@@ -595,7 +595,7 @@ class BootTroubleshootingTask(BaseTask):
         removed_param = info.get('removed_param')
         grub_cfg = info.get('grub_cfg', '/boot/grub2/grub.cfg')
 
-        _sp.run(['systemctl', 'set-default', orig_target], capture_output=True)
+        _target_run(['systemctl', 'set-default', orig_target], capture_output=True)
 
         with open('/etc/default/grub') as f:
             content = f.read()
@@ -607,11 +607,11 @@ class BootTroubleshootingTask(BaseTask):
             f.write(content)
 
         if added_param:
-            _sp.run(['grubby', '--remove-args', added_param, '--update-kernel=ALL'], capture_output=True)
+            _target_run(['grubby', '--remove-args', added_param, '--update-kernel=ALL'], capture_output=True)
         if removed_param:
-            _sp.run(['grubby', '--args', removed_param, '--update-kernel=ALL'], capture_output=True)
+            _target_run(['grubby', '--args', removed_param, '--update-kernel=ALL'], capture_output=True)
 
-        _sp.run(['grub2-mkconfig', '-o', grub_cfg], capture_output=True)
+        _target_run(['grub2-mkconfig', '-o', grub_cfg], capture_output=True)
         clear_fault_state()
         return True, "Restored original boot configuration"
 
@@ -784,7 +784,7 @@ class ValidateFstabTask(BaseTask):
         return self
 
     def inject_fault(self):
-        import subprocess as _sp
+        from core.execution_target import run_compat as _target_run
 
         with open('/etc/fstab') as f:
             current = f.read()

@@ -1381,20 +1381,20 @@ class FullNetworkSetupTask(BaseTask):
         return self
 
     def inject_fault(self):
-        import subprocess as _sp
+        from core.execution_target import run_compat as _target_run
         # Create the dummy kernel module and interface
-        _sp.run(['modprobe', 'dummy'], capture_output=True)
-        r = _sp.run(['ip', 'link', 'add', self._DUMMY_IFACE, 'type', 'dummy'],
+        _target_run(['modprobe', 'dummy'], capture_output=True)
+        r = _target_run(['ip', 'link', 'add', self._DUMMY_IFACE, 'type', 'dummy'],
                     capture_output=True, text=True)
         if r.returncode != 0 and 'File exists' not in r.stderr:
             return False, f"Could not create dummy0: {r.stderr.strip()}"
-        _sp.run(['ip', 'link', 'set', self._DUMMY_IFACE, 'up'], capture_output=True)
+        _target_run(['ip', 'link', 'set', self._DUMMY_IFACE, 'up'], capture_output=True)
 
         # Remove any existing practice-net connection so the user starts fresh
-        _sp.run(['nmcli', 'con', 'delete', self._CONN_NAME], capture_output=True)
+        _target_run(['nmcli', 'con', 'delete', self._CONN_NAME], capture_output=True)
 
         # Save current hostname for restore
-        r2 = _sp.run(['hostname'], capture_output=True, text=True)
+        r2 = _target_run(['hostname'], capture_output=True, text=True)
         self._orig_hostname = r2.stdout.strip()
 
         from tasks.troubleshooting import save_fault_state
@@ -1406,7 +1406,7 @@ class FullNetworkSetupTask(BaseTask):
         return True, f"Created {self._DUMMY_IFACE} virtual interface for practice"
 
     def restore_fault(self):
-        import subprocess as _sp
+        from core.execution_target import run_compat as _target_run
         from tasks.troubleshooting import load_fault_state, clear_fault_state
 
         state = load_fault_state()
@@ -1415,10 +1415,10 @@ class FullNetworkSetupTask(BaseTask):
         iface = info.get('iface', self._DUMMY_IFACE)
         conn = info.get('conn', self._CONN_NAME)
 
-        _sp.run(['nmcli', 'con', 'delete', conn], capture_output=True)
-        _sp.run(['ip', 'link', 'delete', iface], capture_output=True)
+        _target_run(['nmcli', 'con', 'delete', conn], capture_output=True)
+        _target_run(['ip', 'link', 'delete', iface], capture_output=True)
         if orig_hostname:
-            _sp.run(['hostnamectl', 'set-hostname', orig_hostname], capture_output=True)
+            _target_run(['hostnamectl', 'set-hostname', orig_hostname], capture_output=True)
 
         clear_fault_state()
         return True, f"Removed {iface}, {conn} connection, restored hostname"

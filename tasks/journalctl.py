@@ -255,7 +255,7 @@ class PersistentJournalTask(BaseTask):
         return self
 
     def inject_fault(self):
-        import subprocess as _sp
+        from core.execution_target import run_compat as _target_run
         import shutil
 
         # Save original journald.conf
@@ -284,7 +284,7 @@ class PersistentJournalTask(BaseTask):
         with open(conf, 'w') as f:
             f.write(content)
 
-        _sp.run(['systemctl', 'restart', 'systemd-journald'], capture_output=True)
+        _target_run(['systemctl', 'restart', 'systemd-journald'], capture_output=True)
 
         from tasks.troubleshooting import save_fault_state
         save_fault_state(self.id, {
@@ -295,7 +295,7 @@ class PersistentJournalTask(BaseTask):
         return True, "Set Storage=volatile and removed /var/log/journal"
 
     def restore_fault(self):
-        import subprocess as _sp
+        from core.execution_target import run_compat as _target_run
         import shutil
         from tasks.troubleshooting import load_fault_state, clear_fault_state
 
@@ -311,10 +311,10 @@ class PersistentJournalTask(BaseTask):
 
         if had_dir and not os.path.isdir(journal_dir):
             os.makedirs(journal_dir, exist_ok=True)
-            _sp.run(['chown', 'root:systemd-journal', journal_dir], capture_output=True)
-            _sp.run(['chmod', '2755', journal_dir], capture_output=True)
+            _target_run(['chown', 'root:systemd-journal', journal_dir], capture_output=True)
+            _target_run(['chmod', '2755', journal_dir], capture_output=True)
 
-        _sp.run(['systemctl', 'restart', 'systemd-journald'], capture_output=True)
+        _target_run(['systemctl', 'restart', 'systemd-journald'], capture_output=True)
         clear_fault_state()
         return True, "Restored journald.conf and restarted systemd-journald"
 

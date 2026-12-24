@@ -592,14 +592,14 @@ class TroubleshootSELinuxDenialTask(BaseTask):
         return avc_body, journal_msg
 
     def inject_fault(self):
-        import subprocess as _sp
+        from core.execution_target import run_compat as _target_run
         if self.fix_type == 'fcontext' and self.directory:
             os.makedirs(self.directory, exist_ok=True)
             test_file = os.path.join(self.directory, 'index.html')
             if not os.path.exists(test_file):
                 with open(test_file, 'w') as f:
                     f.write('<html><body>Test</body></html>\n')
-            _sp.run(['chcon', '-Rt', 'tmp_t', self.directory], capture_output=True)
+            _target_run(['chcon', '-Rt', 'tmp_t', self.directory], capture_output=True)
             from tasks.troubleshooting import save_fault_state, _seed_avc_denial
             save_fault_state(self.id, {'directory': self.directory, 'fix_type': self.fix_type})
             _seed_avc_denial(*self._fcontext_avc(test_file))
@@ -613,11 +613,11 @@ class TroubleshootSELinuxDenialTask(BaseTask):
         from tasks.troubleshooting import save_fault_state, _seed_avc_denial
 
         original_value = 'on'
-        r = _sp.run(['getsebool', self.expected_context], capture_output=True, text=True)
+        r = _target_run(['getsebool', self.expected_context], capture_output=True, text=True)
         if r.returncode == 0 and '-->' in r.stdout:
             original_value = r.stdout.split('-->')[-1].strip().split()[0]
 
-        _sp.run(['setsebool', '-P', self.expected_context, 'off'], capture_output=True)
+        _target_run(['setsebool', '-P', self.expected_context, 'off'], capture_output=True)
         save_fault_state(self.id, {
             'fix_type': self.fix_type,
             'boolean': self.expected_context,
@@ -636,7 +636,7 @@ class TroubleshootSELinuxDenialTask(BaseTask):
         return True, f"Set {self.expected_context}=off (was {original_value})"
 
     def restore_fault(self):
-        import subprocess as _sp
+        from core.execution_target import run_compat as _target_run
         import shutil
         from tasks.troubleshooting import load_fault_state, clear_fault_state
         state = load_fault_state(self.id)
@@ -646,13 +646,13 @@ class TroubleshootSELinuxDenialTask(BaseTask):
             name = info.get('boolean')
             original = info.get('original_value', 'on')
             if name:
-                _sp.run(['setsebool', '-P', name, original], capture_output=True)
+                _target_run(['setsebool', '-P', name, original], capture_output=True)
             clear_fault_state(self.id)
             return True, f"Restored {name}={original}"
 
         directory = info.get('directory', self.directory)
         if directory and os.path.exists(directory):
-            _sp.run(['restorecon', '-Rv', directory], capture_output=True)
+            _target_run(['restorecon', '-Rv', directory], capture_output=True)
             shutil.rmtree(directory, ignore_errors=True)
         clear_fault_state(self.id)
         return True, f"Removed {directory}"

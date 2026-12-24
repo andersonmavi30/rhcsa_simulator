@@ -15,7 +15,6 @@ import json
 import logging
 import os
 import random
-import subprocess
 
 from tasks.base import BaseTask
 from tasks.registry import TaskRegistry

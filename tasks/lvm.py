@@ -22,43 +22,43 @@ def _scratch_setup(task, device, vg, lv=None, lv_mb=150, fstype=None, pe_mib=Non
     would otherwise assume pre-existing LVM. Records fault state for crash
     recovery. `pe_mib` sets an explicit physical extent size on the VG for
     extent-phrased questions. Returns (ok, message)."""
-    import subprocess as _sp
+    from core.execution_target import run_compat as _target_run
     from tasks.troubleshooting import save_fault_state
     if not device:
         return False, "No practice device available — run 'Setup → 1' first"
-    r = _sp.run(['pvcreate', '-ff', '-y', device], capture_output=True, text=True)
+    r = _target_run(['pvcreate', '-ff', '-y', device], capture_output=True, text=True)
     if r.returncode != 0:
         return False, f"pvcreate {device} failed: {r.stderr.strip()}"
     vg_cmd = ['vgcreate']
     if pe_mib:
         vg_cmd += ['-s', f'{pe_mib}M']
     vg_cmd += [vg, device]
-    r = _sp.run(vg_cmd, capture_output=True, text=True)
+    r = _target_run(vg_cmd, capture_output=True, text=True)
     if r.returncode != 0:
         return False, f"vgcreate {vg} failed: {r.stderr.strip()}"
     if lv:
-        r = _sp.run(['lvcreate', '-L', f'{lv_mb}M', '-n', lv, vg], capture_output=True, text=True)
+        r = _target_run(['lvcreate', '-L', f'{lv_mb}M', '-n', lv, vg], capture_output=True, text=True)
         if r.returncode != 0:
             return False, f"lvcreate {lv} failed: {r.stderr.strip()}"
         if fstype == 'ext4':
-            _sp.run(['mkfs.ext4', '-F', f'/dev/{vg}/{lv}'], capture_output=True)
+            _target_run(['mkfs.ext4', '-F', f'/dev/{vg}/{lv}'], capture_output=True)
         elif fstype == 'xfs':
-            _sp.run(['mkfs.xfs', '-f', f'/dev/{vg}/{lv}'], capture_output=True)
+            _target_run(['mkfs.xfs', '-f', f'/dev/{vg}/{lv}'], capture_output=True)
     save_fault_state(task.id, {'vg': vg, 'dev': device})
     return True, f"Provisioned {vg}" + (f"/{lv}" if lv else "")
 
 
 def _scratch_teardown(task, vg, device):
     """Tear down a scratch VG/device created by _scratch_setup."""
-    import subprocess as _sp
+    from core.execution_target import run_compat as _target_run
     from tasks.troubleshooting import clear_fault_state
     if vg:
-        _sp.run(['lvremove', '-ff', vg], capture_output=True)
-        _sp.run(['vgchange', '-an', vg], capture_output=True)
-        _sp.run(['vgremove', '-ff', vg], capture_output=True)
+        _target_run(['lvremove', '-ff', vg], capture_output=True)
+        _target_run(['vgchange', '-an', vg], capture_output=True)
+        _target_run(['vgremove', '-ff', vg], capture_output=True)
     if device:
-        _sp.run(['pvremove', '-ff', '-y', device], capture_output=True)
-        _sp.run(['wipefs', '-a', device], capture_output=True)
+        _target_run(['pvremove', '-ff', '-y', device], capture_output=True)
+        _target_run(['wipefs', '-a', device], capture_output=True)
     clear_fault_state(task.id)
     return True, f"Removed {vg}"
 
@@ -880,15 +880,15 @@ class ExtendVGTask(BaseTask):
         return self
 
     def inject_fault(self):
-        import subprocess as _sp
+        from core.execution_target import run_compat as _target_run
         vg = self.vg_name
         dev = self.base_device
 
-        r = _sp.run(['pvcreate', '-ff', '-y', dev], capture_output=True, text=True)
+        r = _target_run(['pvcreate', '-ff', '-y', dev], capture_output=True, text=True)
         if r.returncode != 0:
             return False, f"pvcreate {dev} failed: {r.stderr.strip()}"
 
-        r = _sp.run(['vgcreate', vg, dev], capture_output=True, text=True)
+        r = _target_run(['vgcreate', vg, dev], capture_output=True, text=True)
         if r.returncode != 0:
             return False, f"vgcreate {vg} failed: {r.stderr.strip()}"
 
@@ -897,7 +897,7 @@ class ExtendVGTask(BaseTask):
         return True, f"Created {vg} on {dev}; user must add {self.new_device}"
 
     def restore_fault(self):
-        import subprocess as _sp
+        from core.execution_target import run_compat as _target_run
         from tasks.troubleshooting import load_fault_state, clear_fault_state
 
         state = load_fault_state(self.id)
@@ -907,12 +907,12 @@ class ExtendVGTask(BaseTask):
         new_dev = info.get('new_dev', self.new_device)
 
         # Remove any LVs first
-        _sp.run(['lvremove', '-ff', vg], capture_output=True)
-        _sp.run(['vgchange', '-an', vg], capture_output=True)
-        _sp.run(['vgremove', '-ff', vg], capture_output=True)
+        _target_run(['lvremove', '-ff', vg], capture_output=True)
+        _target_run(['vgchange', '-an', vg], capture_output=True)
+        _target_run(['vgremove', '-ff', vg], capture_output=True)
         for dev in filter(None, [base_dev, new_dev]):
-            _sp.run(['pvremove', '-ff', '-y', dev], capture_output=True)
-            _sp.run(['wipefs', '-a', dev], capture_output=True)
+            _target_run(['pvremove', '-ff', '-y', dev], capture_output=True)
+            _target_run(['wipefs', '-a', dev], capture_output=True)
 
         clear_fault_state(self.id)
         return True, f"Removed {vg} and cleaned up PVs"

@@ -145,16 +145,16 @@ class EnableFirewallTask(BaseTask):
         return self
 
     def inject_fault(self):
-        import subprocess as _sp
-        _sp.run(['systemctl', 'stop', 'firewalld'], capture_output=True)
-        _sp.run(['systemctl', 'disable', 'firewalld'], capture_output=True)
+        from core.execution_target import run_compat as _target_run
+        _target_run(['systemctl', 'stop', 'firewalld'], capture_output=True)
+        _target_run(['systemctl', 'disable', 'firewalld'], capture_output=True)
         from tasks.troubleshooting import save_fault_state
         save_fault_state(self.id, {'service': 'firewalld'})
         return True, "Stopped and disabled firewalld"
 
     def restore_fault(self):
-        import subprocess as _sp
-        _sp.run(['systemctl', 'enable', '--now', 'firewalld'], capture_output=True)
+        from core.execution_target import run_compat as _target_run
+        _target_run(['systemctl', 'enable', '--now', 'firewalld'], capture_output=True)
         from tasks.troubleshooting import clear_fault_state
         clear_fault_state()
         return True, "Re-enabled and started firewalld"
@@ -751,21 +751,21 @@ class FirewallReloadTask(BaseTask):
         return self
 
     def inject_fault(self):
-        import subprocess as _sp
+        from core.execution_target import run_compat as _target_run
         svc = self._INJECT_SERVICE
         # Ensure it's NOT in the runtime (remove if somehow already there)
-        _sp.run(['firewall-cmd', '--remove-service', svc], capture_output=True)
+        _target_run(['firewall-cmd', '--remove-service', svc], capture_output=True)
         # Add only to permanent config — the "forgot to reload" scenario
-        _sp.run(['firewall-cmd', '--permanent', '--add-service', svc], capture_output=True)
+        _target_run(['firewall-cmd', '--permanent', '--add-service', svc], capture_output=True)
         from tasks.troubleshooting import save_fault_state
         save_fault_state(self.id, {'service': svc})
         return True, f"Added {svc} to permanent config only (runtime not updated)"
 
     def restore_fault(self):
-        import subprocess as _sp
+        from core.execution_target import run_compat as _target_run
         svc = self._INJECT_SERVICE
-        _sp.run(['firewall-cmd', '--permanent', '--remove-service', svc], capture_output=True)
-        _sp.run(['firewall-cmd', '--remove-service', svc], capture_output=True)
+        _target_run(['firewall-cmd', '--permanent', '--remove-service', svc], capture_output=True)
+        _target_run(['firewall-cmd', '--remove-service', svc], capture_output=True)
         from tasks.troubleshooting import clear_fault_state
         clear_fault_state()
         return True, f"Removed {svc} from permanent and runtime firewall"

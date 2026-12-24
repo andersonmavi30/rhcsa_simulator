@@ -19,7 +19,6 @@ how to undo generically.
 
 import os
 import shutil
-import subprocess
 
 
 # Never stop/disable these — doing so could lock the candidate out of the box.

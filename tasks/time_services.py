@@ -398,11 +398,11 @@ class SetSystemDateTask(BaseTask):
         return self
 
     def inject_fault(self):
-        import subprocess as _sp
+        from core.execution_target import run_compat as _target_run
         import time
         # Start from NTP-enabled state so the user must disable it to set time.
-        _sp.run(['timedatectl', 'set-ntp', 'true'], capture_output=True)
-        _sp.run(['systemctl', 'enable', '--now', 'chronyd'], capture_output=True)
+        _target_run(['timedatectl', 'set-ntp', 'true'], capture_output=True)
+        _target_run(['systemctl', 'enable', '--now', 'chronyd'], capture_output=True)
         from tasks.troubleshooting import save_fault_state
         # CLOCK_MONOTONIC is unaffected by the very clock changes this task asks
         # the candidate to make, so it's used at validate() time to measure how

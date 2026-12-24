@@ -505,27 +505,27 @@ class ExtendFilesystemTask(BaseTask):
 
     def inject_fault(self):
         import os
-        import subprocess as _sp
+        from core.execution_target import run_compat as _target_run
 
         pv_dev, vg, lv, mp = self.pv_dev, self.vg_name, self.lv_name, self.mount_point
         if not pv_dev:
             return False, "No practice device available — run 'Setup → 1' first"
 
-        r = _sp.run(['pvcreate', '-ff', '-y', pv_dev], capture_output=True, text=True)
+        r = _target_run(['pvcreate', '-ff', '-y', pv_dev], capture_output=True, text=True)
         if r.returncode != 0:
             return False, f"pvcreate failed: {r.stderr.strip()}"
-        r = _sp.run(['vgcreate', vg, pv_dev], capture_output=True, text=True)
+        r = _target_run(['vgcreate', vg, pv_dev], capture_output=True, text=True)
         if r.returncode != 0:
             return False, f"vgcreate failed: {r.stderr.strip()}"
-        r = _sp.run(['lvcreate', '-L', f'{self._INITIAL_MB}M', '-n', lv, vg],
+        r = _target_run(['lvcreate', '-L', f'{self._INITIAL_MB}M', '-n', lv, vg],
                     capture_output=True, text=True)
         if r.returncode != 0:
             return False, f"lvcreate failed: {r.stderr.strip()}"
-        r = _sp.run(['mkfs.ext4', '-F', self.device], capture_output=True, text=True)
+        r = _target_run(['mkfs.ext4', '-F', self.device], capture_output=True, text=True)
         if r.returncode != 0:
             return False, f"mkfs.ext4 failed: {r.stderr.strip()}"
         os.makedirs(mp, exist_ok=True)
-        r = _sp.run(['mount', self.device, mp], capture_output=True, text=True)
+        r = _target_run(['mount', self.device, mp], capture_output=True, text=True)
         if r.returncode != 0:
             return False, f"mount failed: {r.stderr.strip()}"
 
@@ -535,7 +535,7 @@ class ExtendFilesystemTask(BaseTask):
                       f"on {pv_dev}, mounted at {mp}")
 
     def restore_fault(self):
-        import subprocess as _sp
+        from core.execution_target import run_compat as _target_run
         from tasks.troubleshooting import load_fault_state, clear_fault_state
 
         state = load_fault_state(self.id)
@@ -545,13 +545,13 @@ class ExtendFilesystemTask(BaseTask):
         pv = info.get('pv', self.pv_dev)
         mp = info.get('mp', self.mount_point)
 
-        _sp.run(['umount', mp], capture_output=True)
-        _sp.run(['lvremove', '-ff', f'/dev/{vg}/{lv}'], capture_output=True)
-        _sp.run(['vgchange', '-an', vg], capture_output=True)
-        _sp.run(['vgremove', '-ff', vg], capture_output=True)
+        _target_run(['umount', mp], capture_output=True)
+        _target_run(['lvremove', '-ff', f'/dev/{vg}/{lv}'], capture_output=True)
+        _target_run(['vgchange', '-an', vg], capture_output=True)
+        _target_run(['vgremove', '-ff', vg], capture_output=True)
         if pv:
-            _sp.run(['pvremove', '-ff', '-y', pv], capture_output=True)
-            _sp.run(['wipefs', '-a', pv], capture_output=True)
+            _target_run(['pvremove', '-ff', '-y', pv], capture_output=True)
+            _target_run(['wipefs', '-a', pv], capture_output=True)
 
         clear_fault_state(self.id)
         return True, f"Removed {vg}/{lv} and cleaned up {mp}"

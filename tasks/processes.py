@@ -65,7 +65,7 @@ class KillProcessTask(BaseTask):
         couple of instances. Without this the task is trivially "passed" because
         nothing of that name is running.
         """
-        import subprocess as _sp
+        from core.execution_target import run_compat as _target_run, popen_detached as _target_popen
         import os, shutil, tempfile
         src = shutil.which('sleep') or '/usr/bin/sleep'
         d = tempfile.mkdtemp(prefix='rhcsa_proc_')
@@ -74,7 +74,7 @@ class KillProcessTask(BaseTask):
             shutil.copy(src, fake)
             os.chmod(fake, 0o755)
             for _ in range(2):
-                _sp.Popen([fake, '600'])
+                _target_popen([fake, '600'])
         except Exception as e:
             shutil.rmtree(d, ignore_errors=True)
             return False, f"Could not start '{self.process_name}': {e}"
@@ -84,14 +84,14 @@ class KillProcessTask(BaseTask):
         return True, f"Started 2 '{self.process_name}' process(es)"
 
     def restore_fault(self):
-        import subprocess as _sp
+        from core.execution_target import run_compat as _target_run, popen_detached as _target_popen
         import shutil
         from tasks.troubleshooting import load_fault_state, clear_fault_state
         state = load_fault_state(self.id)
         info = state.get('restore_info', {}) if state else {}
         name = info.get('process', self.process_name)
         d = info.get('dir', self._fake_dir)
-        _sp.run(['pkill', '-x', name], capture_output=True)
+        _target_run(['pkill', '-x', name], capture_output=True)
         if d:
             shutil.rmtree(d, ignore_errors=True)
         clear_fault_state(self.id)
@@ -406,35 +406,35 @@ class FindProcessByUserTask(BaseTask):
         return self
 
     def inject_fault(self):
-        import subprocess as _sp
+        from core.execution_target import run_compat as _target_run, popen_detached as _target_popen
         # Provision for every action: list/count need processes to see, kill needs
         # processes to kill. Only delete the user later if we actually create it
         # here (apache may pre-exist as a real httpd account — never remove that).
-        existed = _sp.run(['id', self.username], capture_output=True).returncode == 0
+        existed = _target_run(['id', self.username], capture_output=True).returncode == 0
         self._created_user = not existed
         if not existed:
-            _sp.run(['useradd', '-r', '-s', '/sbin/nologin', '-M', self.username],
+            _target_run(['useradd', '-r', '-s', '/sbin/nologin', '-M', self.username],
                     capture_output=True)
         # Start several background sleep processes as that user
         for _ in range(3):
-            _sp.Popen(['runuser', '-u', self.username, '--', 'sleep', '600'])
+            _target_popen(['runuser', '-u', self.username, '--', 'sleep', '600'])
         from tasks.troubleshooting import save_fault_state
         save_fault_state(self.id, {'username': self.username,
                                    'created_user': self._created_user})
         return True, f"Started 3 background processes as '{self.username}'"
 
     def restore_fault(self):
-        import subprocess as _sp
+        from core.execution_target import run_compat as _target_run, popen_detached as _target_popen
         import time
         from tasks.troubleshooting import load_fault_state, clear_fault_state
         state = load_fault_state(self.id)
         info = state.get('restore_info', {}) if state else {}
         created = info.get('created_user', getattr(self, '_created_user', False))
-        _sp.run(['pkill', '-u', self.username], capture_output=True)
+        _target_run(['pkill', '-u', self.username], capture_output=True)
         msg = f"Killed remaining '{self.username}' processes"
         if created:
             time.sleep(0.5)  # let pkill reap processes so userdel won't fail on "in use"
-            _sp.run(['userdel', '-rf', self.username], capture_output=True)
+            _target_run(['userdel', '-rf', self.username], capture_output=True)
             msg += " and removed the user it created"
         clear_fault_state(self.id)
         return True, msg
