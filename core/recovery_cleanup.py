@@ -56,7 +56,7 @@ class RecoveryCleanup:
         except Exception as exc:
             errors.append(f"task cleanup failed: {exc}")
 
-        if context is not None:
+        if context is not None and not errors:
             try:
                 context.clear_recovery_checkpoint()
                 actions.append("recovery checkpoint cleared")
@@ -64,6 +64,8 @@ class RecoveryCleanup:
                 errors.append(
                     f"recovery checkpoint cleanup failed: {exc}"
                 )
+        elif context is not None and errors:
+            actions.append("recovery checkpoint preserved due to cleanup error")
 
         state = "aborted_clean" if abort else "completed_clean"
         return CleanupResult(

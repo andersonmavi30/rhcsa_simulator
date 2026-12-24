@@ -25,21 +25,25 @@ class RebootEngine:
     def __init__(self):
         self.validator = ValidationEngine()
 
-    def simulate_reboot(self, tasks, initial_results):
+    def simulate_reboot(self, tasks, initial_results, target=None):
         """
         Simulate a system reboot and re-validate persistence tasks.
 
         Args:
             tasks: List of task instances from the exam
             initial_results: Dict mapping task_id -> ValidationResult from initial validation
+            target: Optional ExecutionTarget to run boot-critical checks against
 
         Returns:
             RebootResult with boot status and persistence results
         """
+        from core.execution_target import use_execution_target
+
         logger.info("Starting reboot simulation...")
 
         # Phase 1: Check boot-critical configurations
-        boot_success, boot_blockers = self._check_boot_critical()
+        with use_execution_target(target):
+            boot_success, boot_blockers = self._check_boot_critical()
 
         if not boot_success:
             logger.warning(f"Boot failed! Blockers: {boot_blockers}")

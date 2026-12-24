@@ -294,8 +294,15 @@ class SessionContext:
         selinux=None,
         timers=None,
         vm_target=None,
+        validate_after_reboot=None,
     ):
         """Capture the pre-task state and expected post-task state."""
+        if validate_after_reboot is None:
+            validate_after_reboot = bool(
+                self.requires_persistence if hasattr(self, "requires_persistence")
+                else True
+            )
+
         baseline = {
             "task_id": task_id,
             "original": deepcopy(original or {}),
@@ -312,15 +319,58 @@ class SessionContext:
             "selinux": deepcopy(selinux or {}),
             "timers": deepcopy(timers or []),
             "vm_target": vm_target or self.vm_target,
-            "validate_after_reboot": bool(
-                self.requires_persistence if hasattr(self, "requires_persistence")
-                else True
-            ),
+            "validate_after_reboot": bool(validate_after_reboot),
             "captured_at": self._now(),
         }
 
         self.baselines[task_id] = baseline
         return deepcopy(baseline)
+
+    def capture_task_baseline(
+        self,
+        task,
+        commands=None,
+        expected=None,
+        vm_target=None,
+    ):
+        """Execute read-only baseline probes on the task's ExecutionTarget.
+
+        Uses execute_safe() inside use_execution_target(), so remote tasks
+        always probe VM2/VM3 and never read VM1's local state.
+        """
+        from core.execution_target import use_execution_target
+        from validators.safe_executor import execute_safe
+
+        target = getattr(task, "execution_target", None)
+        resolved_vm = vm_target or getattr(task, "vm_id", None) or self.vm_target
+        probe_commands = list(commands or [])
+        original = {}
+
+        with use_execution_target(target):
+            for cmd in probe_commands:
+                key = cmd if isinstance(cmd, str) else " ".join(str(c) for c in cmd)
+                res = execute_safe(cmd)
+                original[key] = {
+                    "returncode": res.returncode,
+                    "stdout": res.stdout,
+                    "stderr": res.stderr,
+                    "success": bool(res.success),
+                }
+
+        return self.capture_baseline(
+            task_id=task.id,
+            original=original,
+            expected=expected,
+            validation_commands=[
+                c if isinstance(c, str) else " ".join(str(x) for x in c)
+                for c in probe_commands
+            ],
+            vm_target=resolved_vm,
+            validate_after_reboot=bool(
+                getattr(task, "requires_persistence", False)
+                or getattr(task, "requires_reboot", False)
+            ),
+        )
 
     def set_time_remaining(self, seconds):
         """Store the remaining session time in seconds."""
@@ -379,6 +429,8 @@ class SessionContext:
         context.partial_results = deepcopy(
             recovery.get("partial_results", {})
         )
+        if "baselines" in recovery:
+            context.baselines = deepcopy(recovery.get("baselines", {}))
         context.time_remaining_seconds = recovery.get(
             "time_remaining_seconds"
         )

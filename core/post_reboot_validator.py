@@ -89,11 +89,29 @@ class PostRebootValidator:
             with use_execution_target(getattr(task, "execution_target", None)):
                 post_result = task.validate_persistence()
         except Exception as exc:
+            err_text = str(exc).lower()
+            is_connectivity = isinstance(
+                exc,
+                (ConnectionError, TimeoutError),
+            ) or any(
+                token in err_text
+                for token in (
+                    "unreachable",
+                    "timed out",
+                    "connection refused",
+                    "ssh",
+                    "no route to host",
+                )
+            )
             return PostRebootValidation(
                 task_id=task_id,
                 runtime_passed=runtime_passed,
-                status="configuration_lost",
-                message=f"Error en validación post-reboot: {exc}",
+                status="vm_unavailable" if is_connectivity else "configuration_lost",
+                message=(
+                    f"VM no disponible durante validación post-reboot: {exc}"
+                    if is_connectivity
+                    else f"Error en validación post-reboot: {exc}"
+                ),
                 runtime_score=runtime_score,
                 max_runtime_score=max_points,
             )

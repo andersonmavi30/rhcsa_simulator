@@ -159,12 +159,10 @@ class VMRebootController:
             time.sleep(self.retry_interval)
 
 
-            states.append("system_ready")
-
             ok, values, output = lab_machine.read_values(
                 """
                 printf 'HOSTNAME=%s\n' "$(timeout 5 hostname -f 2>/dev/null || hostname)"
-                printf 'MACHINE_ID=%s\\n' "$(cat /etc/machine-id 2>/dev/null)"
+                printf 'MACHINE_ID=%s\n' "$(cat /etc/machine-id 2>/dev/null)"
                 printf 'SYSTEM_STATE=%s\n' "$(timeout 5 systemctl is-system-running 2>/dev/null)"
                 """,
                 host=host,
