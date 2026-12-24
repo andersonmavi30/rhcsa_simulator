@@ -109,3 +109,249 @@ def test_missing_remote_config_falls_back_to_vm1(
     assert vm_id == "vm1"
     assert target.is_remote is False
     assert target.name == "local"
+
+
+def test_execution_role_controller_always_targets_vm1():
+    task = SimpleNamespace(
+        execution_role="controller",
+        requires_nfs_server=False,
+        requires_lab_machine=False,
+    )
+    with patch("core.lab_machine.load_config", return_value={"host": "10.10.30.17"}), \
+         patch("core.nfs_server.load_config", return_value={"host": "10.10.30.18"}):
+        target, vm_id = target_for_task(task)
+
+    assert vm_id == "vm1"
+    assert target.is_remote is False
+
+
+def test_execution_role_rescue_vm_targets_vm3():
+    task = SimpleNamespace(
+        execution_role="rescue_vm",
+        requires_nfs_server=False,
+        requires_lab_machine=False,
+    )
+    with patch("core.lab_machine.load_config", return_value={"host": "10.10.30.17"}), \
+         patch("core.nfs_server.load_config", return_value={"host": "10.10.30.18"}):
+        target, vm_id = target_for_task(task)
+
+    assert vm_id == "vm3"
+    assert target.is_remote is True
+    assert target.host == "10.10.30.18"
+
+
+@patch("core.execution_target.subprocess.run")
+@patch("core.lab_machine.run")
+def test_safe_command_routes_allowed_remote_command_without_local_exec(
+    mock_lab_run,
+    mock_local_run,
+):
+    mock_lab_run.return_value = (0, "active")
+    target = lab_target("10.10.30.17", name="vm2")
+
+    result = target.safe_command("systemctl is-active sshd")
+
+    assert result.success is True
+    assert result.stdout == "active"
+    mock_lab_run.assert_called_once_with(
+        "'systemctl' 'is-active' 'sshd'",
+        host="10.10.30.17",
+        user="root",
+        timeout=120,
+    )
+    mock_local_run.assert_not_called()
+
+
+@patch("core.execution_target.subprocess.run")
+@patch("core.lab_machine.run")
+def test_safe_command_blocks_disallowed_remote_commands(
+    mock_lab_run,
+    mock_local_run,
+):
+    target = lab_target("10.10.30.17", name="vm2")
+
+    for cmd in (
+        ["rm", "-rf", "/tmp/x"],
+        ["systemctl", "stop", "sshd"],
+        ["nmcli", "con", "delete", "eth0"],
+        ["firewall-cmd", "--permanent", "--add-port=8080/tcp"],
+    ):
+        result = target.safe_command(cmd)
+        assert result.success is False
+        assert result.returncode == -1
+
+    mock_lab_run.assert_not_called()
+    mock_local_run.assert_not_called()
+
+
+@patch("core.execution_target.subprocess.run")
+@patch("core.lab_machine.run")
+def test_safe_command_uses_shlex_for_quoted_strings(mock_lab_run, mock_local_run):
+    mock_lab_run.return_value = (0, "match")
+    target = lab_target("10.10.30.17", name="vm2")
+
+    result = target.safe_command("grep 'foo bar' /etc/hosts")
+
+    assert result.success is True
+    mock_lab_run.assert_called_once_with(
+        "'grep' 'foo bar' '/etc/hosts'",
+        host="10.10.30.17",
+        user="root",
+        timeout=120,
+    )
+    mock_local_run.assert_not_called()
+
+
+def test_safe_command_rejects_unclosed_quotes():
+    target = lab_target("10.10.30.17", name="vm2")
+    result = target.safe_command("grep 'unclosed /etc/hosts")
+
+    assert result.success is False
+    assert result.returncode == -1
+
+
+@patch("validators.safe_executor.subprocess.run")
+@patch("core.execution_target.subprocess.run")
+@patch("core.lab_machine.run")
+def test_execute_safe_respects_active_remote_target(
+    mock_lab_run,
+    mock_target_local_run,
+    mock_executor_local_run,
+):
+    from core.execution_target import get_active_target, use_execution_target
+    from validators.safe_executor import execute_safe
+
+    mock_lab_run.return_value = (0, "uid=1000(test)")
+    target = lab_target("10.10.30.17", name="vm2")
+
+    assert get_active_target() is None
+    with use_execution_target(target):
+        assert get_active_target() is target
+        result = execute_safe(["id", "test"])
+    assert get_active_target() is None
+
+    assert result.success is True
+    mock_lab_run.assert_called_once()
+    mock_target_local_run.assert_not_called()
+    mock_executor_local_run.assert_not_called()
+
+
+@patch("validators.safe_executor.subprocess.run")
+@patch("core.execution_target.subprocess.run")
+@patch("core.lab_machine.run")
+def test_delete_user_task_lifecycle_never_touches_local_vm1(
+    mock_lab_run,
+    mock_target_local_run,
+    mock_executor_local_run,
+):
+    from core.validator import ValidationEngine
+    from tasks.users_groups import DeleteUserTask
+
+    task = DeleteUserTask()
+    task.generate(username="olduser99", remove_home=True)
+    target = lab_target("10.10.30.17", name="vm2")
+    task.set_execution_target(target, vm_id="vm2")
+
+    # setup_environment: id returns 1 (absent), useradd returns 0 (created)
+    mock_lab_run.side_effect = [
+        (1, "no such user"),
+        (0, ""),
+        (1, "no such user"),   # validate: id -> deleted
+        (1, "missing"),        # validate: home dir gone
+        (0, ""),               # teardown: userdel -r
+    ]
+
+    ok, _msg = task.setup_environment()
+    assert ok is True
+    assert task._setup_created_user is True
+
+    result = ValidationEngine().validate_task(task)
+    assert result.passed is True
+
+    task.teardown_environment()
+    assert task._setup_created_user is False
+
+    assert mock_lab_run.call_count >= 3
+    mock_target_local_run.assert_not_called()
+    mock_executor_local_run.assert_not_called()
+
+
+@patch("core.execution_target.subprocess.run")
+@patch("core.lab_machine.run")
+def test_env_setup_backup_and_remove_paths_route_remotely(
+    mock_lab_run,
+    mock_local_run,
+):
+    from core.execution_target import use_execution_target
+    from tasks import env_setup
+
+    target = lab_target("10.10.30.17", name="vm2")
+    mock_lab_run.return_value = (0, "")
+
+    with patch("tasks.env_setup._save") as mock_save, \
+         use_execution_target(target):
+        ok_bak, _ = env_setup.backup_paths("t_bak", ["/tmp/sample"])
+        ok_rm, _ = env_setup.remove_paths("t_rm", ["/tmp/output"])
+
+    assert ok_bak is True
+    assert ok_rm is True
+    mock_save.assert_called_once()
+    assert mock_lab_run.call_count >= 3
+    mock_local_run.assert_not_called()
+
+
+@patch("core.lab_machine.load_config")
+@patch("core.nfs_server.load_config")
+def test_exam_assign_execution_targets_routes_vm2_and_vm3(
+    mock_nfs_config,
+    mock_lab_config,
+):
+    from core.exam import ExamSession
+    from tasks.base import SimpleTask
+
+    mock_lab_config.return_value = {"host": "10.10.30.17", "user": "root"}
+    mock_nfs_config.return_value = {"host": "10.10.30.18", "user": "root"}
+
+    normal_task = SimpleTask("t_normal", "users_groups", "easy", 5)
+    nfs_task = SimpleTask("t_nfs", "network_storage", "exam", 10)
+    nfs_task.requires_nfs_server = True
+
+    session = ExamSession.__new__(ExamSession)
+    session.tasks = [normal_task, nfs_task]
+    session._assign_execution_targets()
+
+    assert normal_task.vm_id == "vm2"
+    assert normal_task.execution_target.is_remote is True
+    assert normal_task.execution_target.host == "10.10.30.17"
+
+    assert nfs_task.vm_id == "vm3"
+    assert nfs_task.execution_target.is_remote is True
+    assert nfs_task.execution_target.host == "10.10.30.18"
+
+
+@patch("core.execution_target.subprocess.run")
+@patch("core.lab_machine.run")
+def test_recovery_cleanup_binds_task_execution_target(
+    mock_lab_run,
+    mock_local_run,
+):
+    from core.execution_target import get_active_target
+    from core.recovery_cleanup import RecoveryCleanup
+    from tasks.base import SimpleTask
+
+    seen = {}
+
+    class RemoteCleanupTask(SimpleTask):
+        def teardown_environment(self):
+            seen["target"] = get_active_target()
+            return True, "ok"
+
+    task = RemoteCleanupTask("t_clean", "users_groups", "easy", 5)
+    target = lab_target("10.10.30.17", name="vm2")
+    task.set_execution_target(target, vm_id="vm2")
+
+    res = RecoveryCleanup().cleanup(task, post_reboot_validation_complete=True)
+
+    assert res.success is True
+    assert seen["target"] is target
+    mock_local_run.assert_not_called()

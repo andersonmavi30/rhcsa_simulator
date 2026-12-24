@@ -13,3 +13,6 @@ Safety rules:
 - VM3 is auxiliary.
 - All hosts must be distinct.
 - SSH key authentication must work before reboot.
+- All task lifecycle hooks (`setup_environment`, `inject_fault`, `validate`, `validate_persistence`, `restore_fault`, `teardown_environment`) execute through the task's assigned `ExecutionTarget` (`core/execution_target.py`).
+- CLI and GUI share the same session controller (`core/panel_control.py` triggers grading on the main thread via `core/validator.py`).
+- See [task-routing-matrix.md](task-routing-matrix.md) for the full routing matrix and live 3-VM verification checklist.
