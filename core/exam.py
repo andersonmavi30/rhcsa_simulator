@@ -524,21 +524,23 @@ class ExamSession:
 
     def _start_context_task(self, task):
         """Start evidence collection for one exam task."""
+        vm_id = getattr(task, "vm_id", None)
         self.context.start_task(
             task_id=task.id,
             category=getattr(task, "category", None),
             chapter=getattr(task, "chapter", None),
             objective=getattr(task, "objective", None),
             task_source=getattr(task, "task_source", None),
+            vm_id=vm_id,
         )
         self.context.record_generated_task(
             task.id,
             getattr(task, "params", {}),
-            vm_target=getattr(task, "vm_id", None),
+            vm_target=vm_id,
         )
         self.context.save_recovery_checkpoint()
         contract = (
-            task.get_persistence_contract()
+            task.get_persistence_contract(vm_target=vm_id)
             if hasattr(task, "get_persistence_contract")
             else {}
         )
@@ -549,7 +551,7 @@ class ExamSession:
                 "persistence_checks",
                 [],
             ),
-            vm_target=getattr(task, "vm_id", None),
+            vm_target=vm_id,
         )
         self.context.save_recovery_checkpoint()
 
@@ -1241,5 +1243,11 @@ def run_exam_mode(gui_port=None, gui_bind="0.0.0.0", progressive=False):
     finally:
         # The panel is a view of a running exam; once grading starts or the
         # session is interrupted, it is no longer interactive.
+        try:
+            from core import exam_clock
+
+            exam_clock.stop()
+        except Exception:
+            pass
         session._close_context()
         session._stop_task_panel()

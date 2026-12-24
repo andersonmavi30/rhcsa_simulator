@@ -428,6 +428,9 @@ class LearnMode:
                         len(tasks),
                     )
             finally:
+                from core import task_env
+
+                task_env.session_teardown(tasks, verbose=False)
                 task_gui.close_panel(session.panel)
 
         except ImportError as exc:
