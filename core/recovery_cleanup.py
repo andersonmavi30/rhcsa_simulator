@@ -46,7 +46,10 @@ class RecoveryCleanup:
         errors = []
 
         try:
-            result = task.teardown_environment()
+            from core.execution_target import use_execution_target
+
+            with use_execution_target(getattr(task, "execution_target", None)):
+                result = task.teardown_environment()
             actions.append("task environment restored")
             if result not in (None, True):
                 actions.append(str(result))

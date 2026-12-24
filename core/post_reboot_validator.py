@@ -84,7 +84,10 @@ class PostRebootValidator:
             )
 
         try:
-            post_result = task.validate_persistence()
+            from core.execution_target import use_execution_target
+
+            with use_execution_target(getattr(task, "execution_target", None)):
+                post_result = task.validate_persistence()
         except Exception as exc:
             return PostRebootValidation(
                 task_id=task_id,

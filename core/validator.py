@@ -98,8 +98,11 @@ class ValidationEngine:
 
     def validate_task(self, task):
         try:
+            from core.execution_target import use_execution_target
+
             self.logger.info(f"Validating task: {task.id}")
-            result = task.validate()
+            with use_execution_target(getattr(task, "execution_target", None)):
+                result = task.validate()
             if not isinstance(result, ValidationResult):
                 self.logger.error(f"Task {task.id} returned invalid result type")
                 return ValidationResult(
@@ -119,8 +122,11 @@ class ValidationEngine:
     def validate_persistence(self, task):
         """Validate that a task's results survive reboot."""
         try:
+            from core.execution_target import use_execution_target
+
             self.logger.info(f"Validating persistence for task: {task.id}")
-            result = task.validate_persistence()
+            with use_execution_target(getattr(task, "execution_target", None)):
+                result = task.validate_persistence()
             if not isinstance(result, ValidationResult):
                 return ValidationResult(
                     task_id=task.id, passed=False, score=0,

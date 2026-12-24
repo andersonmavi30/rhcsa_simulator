@@ -113,7 +113,10 @@ def setup_task(task, verbose=True):
 
     if getattr(task, 'has_fault_injection', False):
         try:
-            ok, msg = task.inject_fault()
+            from core.execution_target import use_execution_target
+
+            with use_execution_target(getattr(task, "execution_target", None)):
+                ok, msg = task.inject_fault()
             state['fault'] = ok
             logger.info("fault %s: %s: %s", "armed" if ok else "skipped", task.id, msg)
             if verbose:
@@ -126,7 +129,10 @@ def setup_task(task, verbose=True):
 
     if getattr(task, 'has_setup', False):
         try:
-            ok, msg = task.setup_environment()
+            from core.execution_target import use_execution_target
+
+            with use_execution_target(getattr(task, "execution_target", None)):
+                ok, msg = task.setup_environment()
             state['setup'] = ok
             # A False result just means no precondition was needed; stay quiet.
             logger.info("precondition %s: %s: %s", "set" if ok else "not needed", task.id, msg)
@@ -142,7 +148,10 @@ def setup_task(task, verbose=True):
     # (or it passes on default state) and the candidate would get a free pass.
     try:
         from core import task_sanity
-        warning = task_sanity.check_task(task)
+        from core.execution_target import use_execution_target
+
+        with use_execution_target(getattr(task, "execution_target", None)):
+            warning = task_sanity.check_task(task)
         if warning:
             logger.warning("SANITY: %s", warning)
             if verbose:
@@ -157,9 +166,13 @@ def teardown_task(task, state, verbose=True):
     """Reverse setup_task(): restore_fault() + teardown_environment()."""
     if not state:
         return
+    from core.execution_target import use_execution_target
+
+    target = getattr(task, "execution_target", None)
     if state.get('fault'):
         try:
-            ok, msg = task.restore_fault()
+            with use_execution_target(target):
+                ok, msg = task.restore_fault()
             if verbose:
                 print(fmt.dim(f"  {msg}") if ok else fmt.error(f"  Restore error: {msg}"))
         except Exception as exc:
@@ -168,7 +181,8 @@ def teardown_task(task, state, verbose=True):
                 print(fmt.error("  Could not restore the task fault; check the log."))
     if state.get('setup'):
         try:
-            task.teardown_environment()
+            with use_execution_target(target):
+                task.teardown_environment()
         except Exception:
             logger.exception("Could not tear down task environment for %s", getattr(task, 'id', '?'))
             if verbose:
@@ -202,17 +216,22 @@ def session_teardown(tasks, verbose=True):
     (2) removes leftover lab artifacts and resets practice disks (same as the
     start-of-session reset). Safe to call even if setup never ran.
     """
+    from core.execution_target import use_execution_target
+
     if verbose:
         print(fmt.dim("Restoring the machine to a clean state..."))
     for task in tasks or []:
+        target = getattr(task, "execution_target", None)
         if getattr(task, 'has_fault_injection', False):
             try:
-                task.restore_fault()
+                with use_execution_target(target):
+                    task.restore_fault()
             except Exception:
                 logger.exception("Could not restore injected fault for %s", getattr(task, 'id', '?'))
         if getattr(task, 'has_setup', False):
             try:
-                task.teardown_environment()
+                with use_execution_target(target):
+                    task.teardown_environment()
             except Exception:
                 logger.exception("Could not tear down task environment for %s", getattr(task, 'id', '?'))
     # Remove candidate-created artifacts (files, mounts, swap, units, …) and

@@ -157,6 +157,9 @@ class ExamSession:
         except Exception:
             pass
 
+        # Assign execution targets (VM1 controller, VM2 practice, VM3 NFS/rescue).
+        self._assign_execution_targets()
+
         # Inject faults and establish negative preconditions.
         self._inject_exam_faults()
         self._setup_task_environments()
@@ -312,8 +315,34 @@ class ExamSession:
         finally:
             helpers.end_device_allocation()
 
+    def _assign_execution_targets(self):
+        """Resolve and attach the ExecutionTarget for every task in the exam."""
+        try:
+            from core.execution_target import target_for_task
+        except Exception as exc:
+            logger.warning("Could not load target_for_task: %s", exc)
+            return
+
+        for task in self.tasks:
+            try:
+                target, vm_id = target_for_task(task)
+                task.set_execution_target(target, vm_id=vm_id)
+                logger.info(
+                    "execution target assigned: %s -> %s",
+                    getattr(task, "id", "?"),
+                    vm_id,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "could not assign execution target for %s: %s",
+                    getattr(task, "id", "?"),
+                    exc,
+                )
+
     def _inject_exam_faults(self):
         """Inject faults for tasks that need them."""
+        from core.execution_target import use_execution_target
+
         fault_tasks = [
             task
             for task in self.tasks
@@ -329,7 +358,8 @@ class ExamSession:
 
         for task in fault_tasks:
             try:
-                ok, msg = task.inject_fault()
+                with use_execution_target(getattr(task, "execution_target", None)):
+                    ok, msg = task.inject_fault()
 
                 if ok:
                     self._injected_tasks.append(task)
@@ -365,6 +395,8 @@ class ExamSession:
 
     def _setup_task_environments(self):
         """Establish negative preconditions for positive-config tasks."""
+        from core.execution_target import use_execution_target
+
         setup_tasks = [
             task
             for task in self.tasks
@@ -378,7 +410,8 @@ class ExamSession:
 
         for task in setup_tasks:
             try:
-                ok, msg = task.setup_environment()
+                with use_execution_target(getattr(task, "execution_target", None)):
+                    ok, msg = task.setup_environment()
 
                 if ok:
                     self._setup_tasks.append(task)
