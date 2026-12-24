@@ -27,8 +27,10 @@ CRITICAL_SERVICES = {'sshd', 'sshd.service', 'NetworkManager', 'NetworkManager.s
 
 
 def _run(cmd, timeout=120):
+    from core.execution_target import run_on_active_target
+
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return run_on_active_target(cmd, timeout=timeout)
     except Exception as e:  # pragma: no cover - defensive
         class _R:
             returncode = 1
@@ -115,17 +117,31 @@ def make_timer_absent(task_id, timer):
 def backup_paths(task_id, paths):
     """Move existing files aside (restored on teardown) so a 'create X' task
     can't pass on a leftover from a previous session."""
+    from core.execution_target import get_active_target
+
+    active = get_active_target()
     moved = []
-    for p in paths:
-        if os.path.lexists(p):
+    if active is not None and active.is_remote:
+        for p in paths:
             bak = p + '.rhcsa-bak'
-            try:
-                if os.path.lexists(bak):
-                    os.remove(bak)
-                shutil.move(p, bak)
-                moved.append(p)
-            except OSError:
-                pass
+            exists = active.run(['test', '-e', p])
+            if exists.returncode != 0:
+                exists = active.run(['test', '-L', p])
+            if exists.returncode == 0:
+                active.run(['rm', '-f', bak])
+                if active.run(['mv', '-f', p, bak]).returncode == 0:
+                    moved.append(p)
+    else:
+        for p in paths:
+            if os.path.lexists(p):
+                bak = p + '.rhcsa-bak'
+                try:
+                    if os.path.lexists(bak):
+                        os.remove(bak)
+                    shutil.move(p, bak)
+                    moved.append(p)
+                except OSError:
+                    pass
     if not moved:
         return False, "nothing to move aside"
     _save(task_id, {'restore_type': 'file_backup', 'paths': moved})
@@ -134,13 +150,21 @@ def backup_paths(task_id, paths):
 
 def remove_paths(task_id, paths):
     """Delete leftover artifacts (no restore needed — e.g. a /tmp output file)."""
+    from core.execution_target import get_active_target
+
+    active = get_active_target()
     removed = []
-    for p in paths:
-        try:
-            os.remove(p)
-            removed.append(p)
-        except (FileNotFoundError, IsADirectoryError, OSError):
-            pass
+    if active is not None and active.is_remote:
+        for p in paths:
+            if active.run(['rm', '-f', p]).returncode == 0:
+                removed.append(p)
+    else:
+        for p in paths:
+            try:
+                os.remove(p)
+                removed.append(p)
+            except (FileNotFoundError, IsADirectoryError, OSError):
+                pass
     return True, (f"removed {removed}" if removed else "nothing to remove")
 
 

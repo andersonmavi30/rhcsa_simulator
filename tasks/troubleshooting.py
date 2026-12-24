@@ -152,32 +152,32 @@ def _dispatch_restore(task_id, info, msgs):
         _restore_service(info, msgs)
     elif task_id == 'fw_reload_001':
         svc = info.get('service', 'tftp')
-        subprocess.run(['firewall-cmd', '--permanent', '--remove-service', svc], capture_output=True)
-        subprocess.run(['firewall-cmd', '--remove-service', svc], capture_output=True)
+        _run(['firewall-cmd', '--permanent', '--remove-service', svc])
+        _run(['firewall-cmd', '--remove-service', svc])
         msgs.append(f"Removed injected firewall service '{svc}'")
     elif task_id == 'boot_kernel_param_remove_001':
         param = info.get('parameter', '')
         if param:
-            subprocess.run(['grubby', '--remove-args', param, '--update-kernel=ALL'], capture_output=True)
+            _run(['grubby', '--remove-args', param, '--update-kernel=ALL'])
             msgs.append(f"Removed injected kernel parameter '{param}'")
     elif task_id == 'fs_extend_001':
         vg = info.get('vg', 'vg_practice')
         lv = info.get('lv', 'lv_practice')
         pv = info.get('pv', '')
         mp = info.get('mp', '/mnt/practice_extend')
-        subprocess.run(['umount', mp], capture_output=True)
-        subprocess.run(['lvremove', '-ff', f'/dev/{vg}/{lv}'], capture_output=True)
-        subprocess.run(['vgchange', '-an', vg], capture_output=True)
-        subprocess.run(['vgremove', '-ff', vg], capture_output=True)
+        _run(['umount', mp])
+        _run(['lvremove', '-ff', f'/dev/{vg}/{lv}'])
+        _run(['vgchange', '-an', vg])
+        _run(['vgremove', '-ff', vg])
         if pv:
-            subprocess.run(['pvremove', '-ff', '-y', pv], capture_output=True)
+            _run(['pvremove', '-ff', '-y', pv])
         msgs.append(f"Cleaned up practice LVM ({vg}/{lv}) and {mp}")
     elif task_id == 'lvm_vg_extend_001':
         vg = info.get('vg', 'vg_practice')
-        subprocess.run(['vgchange', '-an', vg], capture_output=True)
-        subprocess.run(['vgremove', '-ff', vg], capture_output=True)
+        _run(['vgchange', '-an', vg])
+        _run(['vgremove', '-ff', vg])
         for dev in filter(None, [info.get('base_dev'), info.get('new_dev')]):
-            subprocess.run(['pvremove', '-ff', '-y', dev], capture_output=True)
+            _run(['pvremove', '-ff', '-y', dev])
         msgs.append(f"Cleaned up VG {vg}")
     elif task_id == 'journalctl_persistent_journal_001':
         import shutil as _shutil
@@ -185,55 +185,54 @@ def _dispatch_restore(task_id, info, msgs):
         if os.path.exists(backup):
             _shutil.copy2(backup, '/etc/systemd/journald.conf')
             os.remove(backup)
-        subprocess.run(['systemctl', 'restart', 'systemd-journald'], capture_output=True)
+        _run(['systemctl', 'restart', 'systemd-journald'])
         msgs.append("Restored journald.conf")
     elif task_id == 'boot_troubleshoot_001':
         orig_target = info.get('orig_target', 'multi-user.target')
-        subprocess.run(['systemctl', 'set-default', orig_target], capture_output=True)
+        _run(['systemctl', 'set-default', orig_target])
         added_param = info.get('added_param')
         removed_param = info.get('removed_param')
         if added_param:
-            subprocess.run(['grubby', '--remove-args', added_param, '--update-kernel=ALL'], capture_output=True)
+            _run(['grubby', '--remove-args', added_param, '--update-kernel=ALL'])
         if removed_param:
-            subprocess.run(['grubby', '--args', removed_param, '--update-kernel=ALL'], capture_output=True)
+            _run(['grubby', '--args', removed_param, '--update-kernel=ALL'])
         grub_cfg = info.get('grub_cfg', '/boot/grub2/grub.cfg')
-        subprocess.run(['grub2-mkconfig', '-o', grub_cfg], capture_output=True)
+        _run(['grub2-mkconfig', '-o', grub_cfg])
         msgs.append(f"Restored boot config (target={orig_target})")
     elif task_id.startswith('net_hostname'):
         orig = info.get('orig_hostname', '')
         if orig:
-            subprocess.run(['hostnamectl', 'set-hostname', orig],
-                           capture_output=True)
+            _run(['hostnamectl', 'set-hostname', orig])
             msgs.append(f"Restored hostname to {orig}")
     elif task_id == 'net_full_setup_001':
         iface = info.get('iface', 'dummy0')
         conn = info.get('conn', 'practice-net')
         orig_hostname = info.get('orig_hostname', '')
-        subprocess.run(['nmcli', 'con', 'delete', conn], capture_output=True)
-        subprocess.run(['ip', 'link', 'delete', iface], capture_output=True)
+        _run(['nmcli', 'con', 'delete', conn])
+        _run(['ip', 'link', 'delete', iface])
         if orig_hostname:
-            subprocess.run(['hostnamectl', 'set-hostname', orig_hostname], capture_output=True)
+            _run(['hostnamectl', 'set-hostname', orig_hostname])
         msgs.append(f"Cleaned up {iface} and {conn}")
     elif task_id == 'proc_kill_001':
         name = info.get('process')
         d = info.get('dir')
         if name:
-            subprocess.run(['pkill', '-x', name], capture_output=True)
+            _run(['pkill', '-x', name])
         if d:
             import shutil as _sh
             _sh.rmtree(d, ignore_errors=True)
         msgs.append(f"Killed injected '{name}' processes")
     elif task_id == 'proc_find_user_001':
         user = info.get('username', 'apache')
-        subprocess.run(['pkill', '-u', user], capture_output=True)
+        _run(['pkill', '-u', user])
         if info.get('created_user'):
-            subprocess.run(['userdel', '-rf', user], capture_output=True)
+            _run(['userdel', '-rf', user])
         msgs.append(f"Cleaned up processes for user '{user}'")
     elif task_id.startswith('selinux_denial'):
         import shutil as _sh
         directory = info.get('directory')
         if directory and os.path.exists(directory):
-            subprocess.run(['restorecon', '-Rv', directory], capture_output=True)
+            _run(['restorecon', '-Rv', directory])
             _sh.rmtree(directory, ignore_errors=True)
         msgs.append(f"Removed injected SELinux practice dir {directory}")
     elif (task_id.startswith('lvm_lv_') or task_id.startswith('lvm_extend')
@@ -241,12 +240,12 @@ def _dispatch_restore(task_id, info, msgs):
         vg = info.get('vg')
         dev = info.get('dev')
         if vg:
-            subprocess.run(['lvremove', '-ff', vg], capture_output=True)
-            subprocess.run(['vgchange', '-an', vg], capture_output=True)
-            subprocess.run(['vgremove', '-ff', vg], capture_output=True)
+            _run(['lvremove', '-ff', vg])
+            _run(['vgchange', '-an', vg])
+            _run(['vgremove', '-ff', vg])
         if dev:
-            subprocess.run(['pvremove', '-ff', '-y', dev], capture_output=True)
-            subprocess.run(['wipefs', '-a', dev], capture_output=True)
+            _run(['pvremove', '-ff', '-y', dev])
+            _run(['wipefs', '-a', dev])
         msgs.append(f"Cleaned up scratch LVM ({vg})")
     else:
         msgs.append(f"Unknown fault type: {task_id}")
@@ -255,7 +254,8 @@ def _dispatch_restore(task_id, info, msgs):
 # ── Shared restore helpers ────────────────────────────────────────────────────
 
 def _run(cmd, timeout=15):
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    from core.execution_target import run_on_active_target
+    return run_on_active_target(cmd, timeout=timeout)
 
 
 def _restore_selinux_context(info, msgs):
@@ -407,13 +407,13 @@ def _restore_env_setup(info, msgs):
         if not unit:
             return
         if info.get('was_enabled'):
-            subprocess.run(['systemctl', 'enable', unit], capture_output=True)
+            _run(['systemctl', 'enable', unit])
         else:
-            subprocess.run(['systemctl', 'disable', unit], capture_output=True)
+            _run(['systemctl', 'disable', unit])
         if info.get('was_active'):
-            subprocess.run(['systemctl', 'start', unit], capture_output=True)
+            _run(['systemctl', 'start', unit])
         else:
-            subprocess.run(['systemctl', 'stop', unit], capture_output=True)
+            _run(['systemctl', 'stop', unit])
         msgs.append(f"Restored {unit} (active={info.get('was_active')}, "
                     f"enabled={info.get('was_enabled')})")
     elif rt == 'file_backup':
@@ -429,17 +429,17 @@ def _restore_env_setup(info, msgs):
     elif rt == 'pkg_remove':
         pkg = info.get('pkg')
         if pkg:
-            subprocess.run(['dnf', '-y', 'remove', pkg], capture_output=True)
+            _run(['dnf', '-y', 'remove', pkg])
             msgs.append(f"Removed setup package {pkg}")
     elif rt == 'pkg_install':
         pkg = info.get('pkg')
         if pkg:
-            subprocess.run(['dnf', '-y', 'install', pkg], capture_output=True)
+            _run(['dnf', '-y', 'install', pkg])
             msgs.append(f"Reinstalled package {pkg}")
     elif rt == 'flatpak_install':
         app = info.get('app_id')
         if app:
-            subprocess.run(['flatpak', 'install', '-y', 'flathub', app], capture_output=True)
+            _run(['flatpak', 'install', '-y', 'flathub', app])
             msgs.append(f"Reinstalled flatpak {app}")
 
 

@@ -1209,45 +1209,29 @@ class AddPortForwardTask(BaseTask):
         )
 
     def inject_fault(self):
-        import subprocess
-
         rule = self._rule()
-        subprocess.run(
+        self.execute_command(
             [
                 "firewall-cmd",
                 "--permanent",
                 f"--zone={self.zone}",
                 f"--remove-forward-port={rule}",
-            ],
-            capture_output=True,
-            text=True,
+            ]
         )
-        subprocess.run(
-            ["firewall-cmd", "--reload"],
-            capture_output=True,
-            text=True,
-        )
+        self.execute_command(["firewall-cmd", "--reload"])
         return True, "Removed target forwarding rule before the task"
 
     def restore_fault(self):
-        import subprocess
-
         rule = self._rule()
-        subprocess.run(
+        self.execute_command(
             [
                 "firewall-cmd",
                 "--permanent",
                 f"--zone={self.zone}",
                 f"--remove-forward-port={rule}",
-            ],
-            capture_output=True,
-            text=True,
+            ]
         )
-        subprocess.run(
-            ["firewall-cmd", "--reload"],
-            capture_output=True,
-            text=True,
-        )
+        self.execute_command(["firewall-cmd", "--reload"])
         return True, "Removed the practice forwarding rule"
 
     def validate(self):

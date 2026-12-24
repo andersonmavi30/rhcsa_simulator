@@ -657,11 +657,7 @@ class DefaultACLTask(BaseTask):
 
         # Check 2: Default ACL is set (8 points)
         try:
-            import subprocess
-            result = subprocess.run(
-                ['getfacl', self.dir_path],
-                capture_output=True, text=True, timeout=5
-            )
+            result = self.safe_command(['getfacl', self.dir_path], timeout=5)
             output = result.stdout
 
             # Look for default ACL entry

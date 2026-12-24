@@ -814,22 +814,12 @@ class DeleteUserTask(BaseTask):
 
     def setup_environment(self):
         """Create the target user so deletion requires real candidate work."""
-        import subprocess
-
-        result = subprocess.run(
-            ["id", self.username],
-            capture_output=True,
-            text=True,
-        )
+        result = self.execute_command(["id", self.username])
         if result.returncode == 0:
             self._setup_created_user = False
             return False, f"user {self.username} already exists"
 
-        result = subprocess.run(
-            ["useradd", "-m", self.username],
-            capture_output=True,
-            text=True,
-        )
+        result = self.execute_command(["useradd", "-m", self.username])
         if result.returncode != 0:
             return False, result.stderr.strip() or "could not create user"
 
@@ -838,16 +828,10 @@ class DeleteUserTask(BaseTask):
 
     def teardown_environment(self):
         """Remove only the user created by setup."""
-        import subprocess
-
         if not self._setup_created_user:
             return
 
-        subprocess.run(
-            ["userdel", "-r", self.username],
-            capture_output=True,
-            text=True,
-        )
+        self.execute_command(["userdel", "-r", self.username])
         self._setup_created_user = False
 
     def validate(self):
@@ -855,7 +839,7 @@ class DeleteUserTask(BaseTask):
         total = 0
 
         # Check 1: user must NOT exist (3 pts)
-        result = execute_safe(["id", self.username])
+        result = self.safe_command(["id", self.username])
         if not result.success:
             checks.append(ValidationCheck("user_deleted", True, 3,
                           f"User '{self.username}' has been deleted"))

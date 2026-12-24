@@ -47,11 +47,11 @@ def _ensure_practice_interface():
     calls fail silently and the interface name is still returned so task
     generation never raises.
     """
-    import subprocess
+    from core.execution_target import run_on_active_target
 
     def _run(cmd):
         try:
-            return subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+            return run_on_active_target(cmd, timeout=10)
         except Exception:
             return None
 
@@ -1562,40 +1562,26 @@ class ConfigureStaticRouteTask(BaseTask):
         return self
 
     def inject_fault(self):
-        import subprocess
-
         _ensure_practice_interface()
-        subprocess.run(
-            ["nmcli", "con", "mod", self.connection_name, "-ipv4.routes", ""],
-            capture_output=True,
-            text=True,
+        self.execute_command(
+            ["nmcli", "con", "mod", self.connection_name, "-ipv4.routes", ""]
         )
         return True, "Prepared isolated practice connection without target route"
 
     def restore_fault(self):
-        import subprocess
-
-        subprocess.run(
-            ["nmcli", "con", "mod", self.connection_name, "-ipv4.routes", ""],
-            capture_output=True,
-            text=True,
+        self.execute_command(
+            ["nmcli", "con", "mod", self.connection_name, "-ipv4.routes", ""]
         )
         if self._route_before:
-            subprocess.run(
+            self.execute_command(
                 [
                     "nmcli", "con", "mod",
                     self.connection_name,
                     "ipv4.routes",
                     self._route_before,
-                ],
-                capture_output=True,
-                text=True,
+                ]
             )
-        subprocess.run(
-            ["nmcli", "con", "up", self.connection_name],
-            capture_output=True,
-            text=True,
-        )
+        self.execute_command(["nmcli", "con", "up", self.connection_name])
         return True, "Restored original practice connection routes"
 
     def validate(self):
