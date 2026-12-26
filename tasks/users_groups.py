@@ -634,17 +634,27 @@ class ConfigureSudoTask(BaseTask):
                           f"(checked with sudo -l -U)", max_points=6))
 
         # Check 3: rule lives in a /etc/sudoers.d/ drop-in (best practice, 2 pts)
-        import glob as _glob
+        # Route through execute_safe so this inspects the active ExecutionTarget
+        # (e.g., VM2 over SSH) rather than the local controller filesystem.
         in_dropin = False
-        for f in _glob.glob('/etc/sudoers.d/*'):
-            try:
-                with open(f) as fh:
-                    if any(ln.strip().startswith(self.username)
-                           for ln in fh if not ln.strip().startswith('#')):
-                        in_dropin = True
-                        break
-            except OSError:
-                continue
+        dropin_list = execute_safe(
+            ["find", "/etc/sudoers.d", "-maxdepth", "1", "-type", "f"]
+        )
+        if dropin_list.success and dropin_list.stdout:
+            for f in dropin_list.stdout.splitlines():
+                f = f.strip()
+                if not f or f.rsplit("/", 1)[-1].startswith("."):
+                    continue
+                content = execute_safe(["cat", f])
+                if not content.success:
+                    continue
+                if any(
+                    ln.strip().startswith(self.username)
+                    for ln in content.stdout.splitlines()
+                    if not ln.strip().startswith("#")
+                ):
+                    in_dropin = True
+                    break
         if in_dropin:
             checks.append(ValidationCheck("sudo_dropin", True, 2,
                           "Rule is in a /etc/sudoers.d/ drop-in"))
