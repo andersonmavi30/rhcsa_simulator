@@ -355,3 +355,41 @@ def test_recovery_cleanup_binds_task_execution_target(
     assert res.success is True
     assert seen["target"] is target
     mock_local_run.assert_not_called()
+
+
+@patch("validators.safe_executor.subprocess.run")
+@patch("core.execution_target.subprocess.run")
+@patch("core.lab_machine.run")
+def test_configure_sudo_dropin_check_runs_remotely_via_execute_safe(
+    mock_lab_run,
+    mock_target_local_run,
+    mock_executor_local_run,
+):
+    from core.validator import ValidationEngine
+    from tasks.users_groups import ConfigureSudoTask
+
+    task = ConfigureSudoTask()
+    task.generate(username="sudoer42", allowed_cmds="/usr/bin/systemctl", nopasswd=True)
+    target = lab_target("10.10.30.17", name="vm2")
+    task.set_execution_target(target, vm_id="vm2")
+
+    mock_lab_run.side_effect = [
+        (0, "uid=1001(sudoer42)"),                                        # id sudoer42
+        (0, "User sudoer42 may run the following commands on host:\n"
+            "    (ALL) NOPASSWD: /usr/bin/systemctl"),                    # sudo -l -U
+        (0, "/etc/sudoers.d/sudoer42:sudoer42 ALL=(ALL) NOPASSWD: ALL"),  # grep -R /etc/sudoers.d
+        (0, "/etc/sudoers: parsed OK"),                                   # visudo -c
+    ]
+
+    result = ValidationEngine().validate_task(task)
+    dropin_check = next(c for c in result.checks if c.name == "sudo_dropin")
+    assert dropin_check.passed is True
+    assert dropin_check.points == 2
+
+    called_scripts = [call.args[0] for call in mock_lab_run.call_args_list]
+    assert any(
+        "'grep' '-R' '--' '^sudoer42[[:space:]]' '/etc/sudoers.d'" in s
+        for s in called_scripts
+    )
+    mock_target_local_run.assert_not_called()
+    mock_executor_local_run.assert_not_called()

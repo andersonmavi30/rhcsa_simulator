@@ -634,17 +634,16 @@ class ConfigureSudoTask(BaseTask):
                           f"(checked with sudo -l -U)", max_points=6))
 
         # Check 3: rule lives in a /etc/sudoers.d/ drop-in (best practice, 2 pts)
-        import glob as _glob
-        in_dropin = False
-        for f in _glob.glob('/etc/sudoers.d/*'):
-            try:
-                with open(f) as fh:
-                    if any(ln.strip().startswith(self.username)
-                           for ln in fh if not ln.strip().startswith('#')):
-                        in_dropin = True
-                        break
-            except OSError:
-                continue
+        dropin_check = execute_safe(
+            [
+                "grep",
+                "-R",
+                "--",
+                f"^{self.username}[[:space:]]",
+                "/etc/sudoers.d",
+            ]
+        )
+        in_dropin = dropin_check.success
         if in_dropin:
             checks.append(ValidationCheck("sudo_dropin", True, 2,
                           "Rule is in a /etc/sudoers.d/ drop-in"))
