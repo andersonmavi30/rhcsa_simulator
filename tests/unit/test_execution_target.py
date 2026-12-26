@@ -453,5 +453,11 @@ def test_password_aging_validates_inactive_days_from_shadow(
     assert err_check.points == 0
     assert "/etc/shadow" in err_check.message
 
+    # 4. Dynamic max points match enabled checks
+    task_no_force = SetPasswordAgingTask().generate(username="u1", force_change=False)
+    task_force = SetPasswordAgingTask().generate(username="u2", force_change=True)
+    assert task_no_force.points == 11
+    assert task_force.points == 12
+
     mock_target_local_run.assert_not_called()
     mock_executor_local_run.assert_not_called()

@@ -346,6 +346,10 @@ class SetPasswordAgingTask(BaseTask):
         self.inactive_days = params.get("inactive_days", random.choice([7, 14, 30]))
         self.force_change = params.get("force_change", random.choice([True, False]))
 
+        # The force-change requirement is optional, so the maximum score must
+        # match the number of checks actually enabled.
+        self.points = 12 if self.force_change else 11
+
         force_text = (
             "\n  - The user must change their password on next login"
             if self.force_change else ""
