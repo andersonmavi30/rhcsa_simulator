@@ -393,6 +393,16 @@ class SetPasswordAgingTask(BaseTask):
             return ValidationResult(self.id, False, total, self.points, checks)
 
         output = chage_result.stdout
+        inactive_result = execute_safe(
+            [
+                "awk",
+                "-F:",
+                "-v",
+                f"user={self.username}",
+                "$1==user {print $7}",
+                "/etc/shadow",
+            ]
+        )
 
         def _check_chage_field(field_label, expected_val, check_name, pts):
             nonlocal total
@@ -428,13 +438,35 @@ class SetPasswordAgingTask(BaseTask):
         _check_chage_field("Number of days of warning before password expires",
                            self.warn_days, "warn_days", 2)
 
-        # Check 5: inactive days (2 pts) — RHEL 9/10 shadow-utils labels differ
-        _check_chage_field(
-            ("Number of days of inactivity", "Password inactive"),
-            self.inactive_days,
-            "inactive_days",
-            2,
-        )
+        # Check 5: inactive days (2 pts) — numeric field 7 in /etc/shadow
+        if inactive_result.success:
+            actual_inactive = inactive_result.stdout.strip()
+
+            if actual_inactive == str(self.inactive_days):
+                checks.append(ValidationCheck(
+                    "inactive_days",
+                    True,
+                    2,
+                    f"Inactive password period: {self.inactive_days} days",
+                ))
+                total += 2
+            else:
+                checks.append(ValidationCheck(
+                    "inactive_days",
+                    False,
+                    0,
+                    f"Inactive password period: expected "
+                    f"{self.inactive_days}, got {actual_inactive or 'unset'}",
+                    max_points=2,
+                ))
+        else:
+            checks.append(ValidationCheck(
+                "inactive_days",
+                False,
+                0,
+                "Could not read inactive password period from /etc/shadow",
+                max_points=2,
+            ))
 
         # Check 6: force change on next login (1 pt, only if required)
         if self.force_change:

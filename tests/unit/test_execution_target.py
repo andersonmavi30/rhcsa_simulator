@@ -398,7 +398,7 @@ def test_configure_sudo_dropin_check_runs_remotely_via_execute_safe(
 @patch("validators.safe_executor.subprocess.run")
 @patch("core.execution_target.subprocess.run")
 @patch("core.lab_machine.run")
-def test_password_aging_accepts_both_inactivity_labels(
+def test_password_aging_validates_inactive_days_from_shadow(
     mock_lab_run,
     mock_target_local_run,
     mock_executor_local_run,
@@ -406,10 +406,17 @@ def test_password_aging_accepts_both_inactivity_labels(
     from core.validator import ValidationEngine
     from tasks.users_groups import SetPasswordAgingTask
 
-    for inactive_line in (
-        "Number of days of inactivity\t\t: 14",
-        "password inactive\t\t\t: 14",
-    ):
+    chage_output = "\n".join([
+        "Last password change\t\t\t: Dec 01, 2026",
+        "Password expires\t\t\t: Mar 01, 2027",
+        "Password inactive\t\t\t: Mar 15, 2027",
+        "Account expires\t\t\t\t: never",
+        "Minimum number of days between password change\t: 7",
+        "Maximum number of days between password change\t: 90",
+        "Number of days of warning before password expires\t: 14",
+    ])
+
+    def _run_case(awk_result):
         task = SetPasswordAgingTask()
         task.generate(
             username="aginguser1",
@@ -420,24 +427,31 @@ def test_password_aging_accepts_both_inactivity_labels(
             force_change=False,
         )
         task.set_execution_target(lab_target("10.10.30.17", name="vm2"), vm_id="vm2")
-        chage_output = "\n".join([
-            "Last password change\t\t\t: Dec 01, 2026",
-            "Password expires\t\t\t: Mar 01, 2027",
-            inactive_line,
-            "Account expires\t\t\t\t: never",
-            "Minimum number of days between password change\t: 7",
-            "Maximum number of days between password change\t: 90",
-            "Number of days of warning before password expires\t: 14",
-        ])
         mock_lab_run.side_effect = [
             (0, "uid=1002(aginguser1)"),
             (0, chage_output),
+            awk_result,
         ]
-
         result = ValidationEngine().validate_task(task)
-        inactive_check = next(c for c in result.checks if c.name == "inactive_days")
-        assert inactive_check.passed is True, f"Failed for line: {inactive_line}"
-        assert inactive_check.points == 2
+        return next(c for c in result.checks if c.name == "inactive_days")
+
+    # 1. Numeric match in /etc/shadow field 7
+    ok_check = _run_case((0, "14\n"))
+    assert ok_check.passed is True
+    assert ok_check.points == 2
+    assert ok_check.message == "Inactive password period: 14 days"
+
+    # 2. Unset/mismatch
+    unset_check = _run_case((0, "\n"))
+    assert unset_check.passed is False
+    assert unset_check.points == 0
+    assert "unset" in unset_check.message
+
+    # 3. Read failure
+    err_check = _run_case((1, "permission denied"))
+    assert err_check.passed is False
+    assert err_check.points == 0
+    assert "/etc/shadow" in err_check.message
 
     mock_target_local_run.assert_not_called()
     mock_executor_local_run.assert_not_called()
