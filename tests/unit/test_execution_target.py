@@ -393,3 +393,51 @@ def test_configure_sudo_dropin_check_runs_remotely_via_execute_safe(
     )
     mock_target_local_run.assert_not_called()
     mock_executor_local_run.assert_not_called()
+
+
+@patch("validators.safe_executor.subprocess.run")
+@patch("core.execution_target.subprocess.run")
+@patch("core.lab_machine.run")
+def test_password_aging_accepts_both_inactivity_labels(
+    mock_lab_run,
+    mock_target_local_run,
+    mock_executor_local_run,
+):
+    from core.validator import ValidationEngine
+    from tasks.users_groups import SetPasswordAgingTask
+
+    for inactive_line in (
+        "Number of days of inactivity\t\t: 14",
+        "password inactive\t\t\t: 14",
+    ):
+        task = SetPasswordAgingTask()
+        task.generate(
+            username="aginguser1",
+            max_days=90,
+            min_days=7,
+            warn_days=14,
+            inactive_days=14,
+            force_change=False,
+        )
+        task.set_execution_target(lab_target("10.10.30.17", name="vm2"), vm_id="vm2")
+        chage_output = "\n".join([
+            "Last password change\t\t\t: Dec 01, 2026",
+            "Password expires\t\t\t: Mar 01, 2027",
+            inactive_line,
+            "Account expires\t\t\t\t: never",
+            "Minimum number of days between password change\t: 7",
+            "Maximum number of days between password change\t: 90",
+            "Number of days of warning before password expires\t: 14",
+        ])
+        mock_lab_run.side_effect = [
+            (0, "uid=1002(aginguser1)"),
+            (0, chage_output),
+        ]
+
+        result = ValidationEngine().validate_task(task)
+        inactive_check = next(c for c in result.checks if c.name == "inactive_days")
+        assert inactive_check.passed is True, f"Failed for line: {inactive_line}"
+        assert inactive_check.points == 2
+
+    mock_target_local_run.assert_not_called()
+    mock_executor_local_run.assert_not_called()

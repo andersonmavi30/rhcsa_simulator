@@ -396,21 +396,24 @@ class SetPasswordAgingTask(BaseTask):
 
         def _check_chage_field(field_label, expected_val, check_name, pts):
             nonlocal total
+            labels = (field_label,) if isinstance(field_label, str) else tuple(field_label)
+            display_label = labels[0]
             for line in output.splitlines():
-                if field_label in line:
+                line_lower = line.lower()
+                if any(label.lower() in line_lower for label in labels):
                     if str(expected_val) in line.split(":")[-1]:
                         checks.append(ValidationCheck(check_name, True, pts,
-                                      f"{field_label}: {expected_val}"))
+                                      f"{display_label}: {expected_val}"))
                         total += pts
                         return
                     else:
                         actual_val = line.split(":")[-1].strip()
                         checks.append(ValidationCheck(check_name, False, 0,
-                                      f"{field_label}: expected {expected_val}, "
+                                      f"{display_label}: expected {expected_val}, "
                                       f"got {actual_val}", max_points=pts))
                         return
             checks.append(ValidationCheck(check_name, False, 0,
-                          f"Could not find '{field_label}' in chage output",
+                          f"Could not find '{display_label}' in chage output",
                           max_points=pts))
 
         # Check 2: max days (3 pts)
@@ -425,9 +428,13 @@ class SetPasswordAgingTask(BaseTask):
         _check_chage_field("Number of days of warning before password expires",
                            self.warn_days, "warn_days", 2)
 
-        # Check 5: inactive days (2 pts)
-        _check_chage_field("Number of days of inactivity",
-                           self.inactive_days, "inactive_days", 2)
+        # Check 5: inactive days (2 pts) — RHEL 9/10 shadow-utils labels differ
+        _check_chage_field(
+            ("Number of days of inactivity", "Password inactive"),
+            self.inactive_days,
+            "inactive_days",
+            2,
+        )
 
         # Check 6: force change on next login (1 pt, only if required)
         if self.force_change:
