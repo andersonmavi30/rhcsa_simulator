@@ -461,3 +461,49 @@ def test_password_aging_validates_inactive_days_from_shadow(
 
     mock_target_local_run.assert_not_called()
     mock_executor_local_run.assert_not_called()
+
+
+@patch("validators.safe_executor.subprocess.run")
+@patch("core.execution_target.subprocess.run")
+@patch("core.lab_machine.run")
+def test_full_firewall_setup_checks_runtime_config_remotely(
+    mock_lab_run,
+    mock_target_local_run,
+    mock_executor_local_run,
+):
+    from core.validator import ValidationEngine
+    from tasks.firewall import FullFirewallSetupTask
+
+    def _run_case(runtime_responses):
+        task = FullFirewallSetupTask()
+        task.generate(
+            zone="trusted",
+            services=["http", "https"],
+            ports=[("1514", "udp"), ("3306", "tcp")],
+        )
+        task.set_execution_target(lab_target("10.10.30.17", name="vm2"), vm_id="vm2")
+        mock_lab_run.side_effect = [
+            (0, "active"),    # systemctl is-active firewalld
+            (0, "enabled"),   # systemctl is-enabled firewalld
+            (0, "trusted"),   # firewall-cmd --get-default-zone
+            (0, "yes"),       # permanent service http
+            (0, "yes"),       # permanent service https
+            (0, "yes"),       # permanent port 1514/udp
+            (0, "yes"),       # permanent port 3306/tcp
+            *runtime_responses,
+        ]
+        result = ValidationEngine().validate_task(task)
+        return next(c for c in result.checks if c.name == "firewall_runtime")
+
+    # All runtime queries return yes -> PASS (3 pts)
+    ok_check = _run_case([(0, "yes"), (0, "yes"), (0, "yes"), (0, "yes")])
+    assert ok_check.passed is True
+    assert ok_check.points == 3
+
+    # One runtime query returns no -> FAIL (0 pts)
+    fail_check = _run_case([(0, "yes"), (0, "yes"), (0, "no"), (0, "yes")])
+    assert fail_check.passed is False
+    assert fail_check.points == 0
+
+    mock_target_local_run.assert_not_called()
+    mock_executor_local_run.assert_not_called()

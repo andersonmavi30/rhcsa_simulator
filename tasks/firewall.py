@@ -1136,6 +1136,43 @@ class FullFirewallSetupTask(BaseTask):
                     message=f"Port {port_proto} not open in zone '{self.zone}' (permanent)",
                 ))
 
+        # Check 5: runtime configuration is active after firewall reload (3 pts)
+        runtime_queries = [
+            ["firewall-cmd", f"--zone={self.zone}", f"--query-service={svc}"]
+            for svc in self.services
+        ] + [
+            ["firewall-cmd", f"--zone={self.zone}", f"--query-port={port}/{proto}"]
+            for port, proto in self.ports
+        ]
+
+        runtime_results = [
+            execute_safe(command)
+            for command in runtime_queries
+        ]
+
+        runtime_ok = all(
+            result.success and result.stdout.strip().lower() == "yes"
+            for result in runtime_results
+        )
+
+        if runtime_ok:
+            checks.append(ValidationCheck(
+                "firewall_runtime",
+                True,
+                3,
+                "All required services and ports are active in runtime config",
+            ))
+            total_points += 3
+        else:
+            checks.append(ValidationCheck(
+                "firewall_runtime",
+                False,
+                0,
+                "One or more required services or ports are not active "
+                "in runtime config",
+                max_points=3,
+            ))
+
         passed = total_points >= (self.points * 0.7)
         return ValidationResult(self.id, passed, total_points, self.points, checks)
 
