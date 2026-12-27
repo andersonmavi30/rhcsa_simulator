@@ -1038,6 +1038,14 @@ class FullFirewallSetupTask(BaseTask):
         checks = []
         total_points = 0
 
+        def _split_points(total, count):
+            """Distribute points across dynamic task items exactly."""
+            base, remainder = divmod(total, count)
+            return [
+                base + (1 if index < remainder else 0)
+                for index in range(count)
+            ]
+
         # Check 1: firewalld is running and enabled (4 pts)
         result_active = execute_safe(['systemctl', 'is-active', 'firewalld'])
         result_enabled = execute_safe(['systemctl', 'is-enabled', 'firewalld'])
@@ -1086,8 +1094,9 @@ class FullFirewallSetupTask(BaseTask):
             ))
 
         # Check 3: each service is present (points split among services)
-        svc_points_each = 3 if len(self.services) <= 2 else 2
-        for svc in self.services:
+        service_points = _split_points(6, len(self.services))
+
+        for svc, svc_points_each in zip(self.services, service_points):
             result = execute_safe([
                 'firewall-cmd', '--permanent',
                 f'--zone={self.zone}',
@@ -1111,8 +1120,9 @@ class FullFirewallSetupTask(BaseTask):
                 ))
 
         # Check 4: each port is present (points split among ports)
-        port_points_each = 3 if len(self.ports) <= 1 else 2
-        for port, proto in self.ports:
+        port_points = _split_points(4, len(self.ports))
+
+        for (port, proto), port_points_each in zip(self.ports, port_points):
             port_proto = f'{port}/{proto}'
             result = execute_safe([
                 'firewall-cmd', '--permanent',

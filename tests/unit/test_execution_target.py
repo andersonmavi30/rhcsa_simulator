@@ -493,17 +493,41 @@ def test_full_firewall_setup_checks_runtime_config_remotely(
             *runtime_responses,
         ]
         result = ValidationEngine().validate_task(task)
-        return next(c for c in result.checks if c.name == "firewall_runtime")
+        return result, next(c for c in result.checks if c.name == "firewall_runtime")
 
-    # All runtime queries return yes -> PASS (3 pts)
-    ok_check = _run_case([(0, "yes"), (0, "yes"), (0, "yes"), (0, "yes")])
+    # All runtime queries return yes -> PASS (3 pts, total 20/20)
+    ok_result, ok_check = _run_case([(0, "yes"), (0, "yes"), (0, "yes"), (0, "yes")])
     assert ok_check.passed is True
     assert ok_check.points == 3
+    assert ok_result.score == 20
+    assert ok_result.max_score == 20
 
-    # One runtime query returns no -> FAIL (0 pts)
-    fail_check = _run_case([(0, "yes"), (0, "yes"), (0, "no"), (0, "yes")])
+    # One runtime query returns no -> FAIL (0 pts, total 17/20)
+    fail_result, fail_check = _run_case([(0, "yes"), (0, "yes"), (0, "no"), (0, "yes")])
     assert fail_check.passed is False
     assert fail_check.points == 0
+    assert fail_result.score == 17
+
+    # 3 services + 1 port still sums cleanly to 20/20 (4 + 3 + 2+2+2 + 4 + 3)
+    task_3_1 = FullFirewallSetupTask()
+    task_3_1.generate(
+        zone="public",
+        services=["http", "https", "ssh"],
+        ports=[("8080", "tcp")],
+    )
+    task_3_1.set_execution_target(lab_target("10.10.30.17", name="vm2"), vm_id="vm2")
+    mock_lab_run.side_effect = [
+        (0, "active"),
+        (0, "enabled"),
+        (0, "public"),
+        (0, "yes"), (0, "yes"), (0, "yes"),  # 3 permanent services
+        (0, "yes"),                          # 1 permanent port
+        (0, "yes"), (0, "yes"), (0, "yes"),  # 3 runtime services
+        (0, "yes"),                          # 1 runtime port
+    ]
+    res_3_1 = ValidationEngine().validate_task(task_3_1)
+    assert res_3_1.score == 20
+    assert res_3_1.max_score == 20
 
     mock_target_local_run.assert_not_called()
     mock_executor_local_run.assert_not_called()
