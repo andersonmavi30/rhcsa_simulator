@@ -531,3 +531,52 @@ def test_full_firewall_setup_checks_runtime_config_remotely(
 
     mock_target_local_run.assert_not_called()
     mock_executor_local_run.assert_not_called()
+
+
+def test_dnf_group_list_is_allowed():
+    from validators.safe_executor import SafeCommandExecutor
+
+    executor = SafeCommandExecutor()
+    executor._validate_command_security(["dnf", "group", "list"])
+
+
+def test_dnf_group_info_is_allowed():
+    from validators.safe_executor import SafeCommandExecutor
+
+    executor = SafeCommandExecutor()
+    executor._validate_command_security(["dnf", "group", "info", "System Tools"])
+
+
+def test_dnf_group_install_is_blocked():
+    import pytest
+    from validators.safe_executor import SafeCommandExecutor, SecurityError
+
+    executor = SafeCommandExecutor()
+    with pytest.raises(SecurityError):
+        executor._validate_command_security(
+            ["dnf", "group", "install", "System Tools"]
+        )
+
+
+def test_dnf_group_remove_is_blocked():
+    import pytest
+    from validators.safe_executor import SafeCommandExecutor, SecurityError
+
+    executor = SafeCommandExecutor()
+    with pytest.raises(SecurityError):
+        executor._validate_command_security(
+            ["dnf", "group", "remove", "System Tools"]
+        )
+
+
+def test_dnf_group_upgrade_and_bare_group_are_blocked():
+    import pytest
+    from validators.safe_executor import SafeCommandExecutor, SecurityError
+
+    executor = SafeCommandExecutor()
+    with pytest.raises(SecurityError):
+        executor._validate_command_security(
+            ["dnf", "group", "upgrade", "System Tools"]
+        )
+    with pytest.raises(SecurityError):
+        executor._validate_command_security(["dnf", "group"])

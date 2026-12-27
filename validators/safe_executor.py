@@ -310,6 +310,25 @@ class SafeCommandExecutor:
             if len(command) < 2:
                 return
             subcommand = command[1]
+
+            # Allow only read-only DNF/YUM group queries.
+            if subcommand == "group":
+                if len(command) < 3:
+                    raise SecurityError(
+                        f"{base_cmd} group requires list or info"
+                    )
+
+                group_subcommand = command[2]
+
+                if group_subcommand not in {"list", "info"}:
+                    raise SecurityError(
+                        f"{base_cmd} group subcommand "
+                        f"'{group_subcommand}' is not allowed. "
+                        "Only 'list' and 'info' are read-only."
+                    )
+
+                return
+
             read_only_ops = ['list', 'info', 'search', 'check', 'check-update',
                             'provides', 'whatprovides', 'repolist', 'repoinfo',
                             'module', 'history', 'deplist']
