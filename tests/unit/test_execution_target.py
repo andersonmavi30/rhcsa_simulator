@@ -580,3 +580,64 @@ def test_dnf_group_upgrade_and_bare_group_are_blocked():
         )
     with pytest.raises(SecurityError):
         executor._validate_command_security(["dnf", "group"])
+
+
+@patch("validators.safe_executor.subprocess.run")
+@patch("core.execution_target.subprocess.run")
+@patch("core.lab_machine.run")
+def test_configure_autofs_validates_remotely_via_execute_safe(
+    mock_lab_run,
+    mock_target_local_run,
+    mock_executor_local_run,
+):
+    from core.validator import ValidationEngine
+    from tasks.network_storage import ConfigureAutofsTask
+
+    # Direct map case
+    direct_task = ConfigureAutofsTask()
+    direct_task.generate(
+        server="10.10.30.18",
+        export="/exports/rhcsa/data",
+        mount="/mnt/autodata",
+        map="auto.data",
+        map_type="direct",
+    )
+    direct_task.set_execution_target(lab_target("10.10.30.17", name="vm2"), vm_id="vm2")
+    mock_lab_run.side_effect = [
+        (0, "active"),                                            # is-active autofs
+        (0, "enabled"),                                           # is-enabled autofs
+        (0, "/- /etc/auto.data\n"),                               # cat /etc/auto.master
+        (0, "/mnt/autodata -rw 10.10.30.18:/exports/rhcsa/data"), # cat /etc/auto.data
+    ]
+    direct_res = ValidationEngine().validate_task(direct_task)
+    by_name = {c.name: c for c in direct_res.checks}
+    assert by_name["master_entry"].passed is True
+    assert by_name["master_entry"].points == 5
+    assert by_name["map_file"].passed is True
+    assert by_name["map_file"].points == 4
+
+    # Indirect map case with missing map file
+    indirect_task = ConfigureAutofsTask()
+    indirect_task.generate(
+        server="10.10.30.18",
+        export="/exports/rhcsa/shared",
+        mount="/mnt/shared",
+        map="auto.shared",
+        map_type="indirect",
+    )
+    indirect_task.set_execution_target(lab_target("10.10.30.17", name="vm2"), vm_id="vm2")
+    mock_lab_run.side_effect = [
+        (0, "active"),
+        (0, "enabled"),
+        (0, "/mnt/shared /etc/auto.shared\n"),
+        (1, "No such file or directory"),
+    ]
+    indirect_res = ValidationEngine().validate_task(indirect_task)
+    by_name_ind = {c.name: c for c in indirect_res.checks}
+    assert by_name_ind["master_entry"].passed is False
+    assert by_name_ind["master_entry"].points == 2
+    assert by_name_ind["map_file"].passed is False
+    assert by_name_ind["map_file"].points == 0
+
+    mock_target_local_run.assert_not_called()
+    mock_executor_local_run.assert_not_called()

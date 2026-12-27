@@ -478,62 +478,77 @@ class ConfigureAutofsTask(BaseTask):
         # indirect maps need the parent directory as the master entry plus a
         # wildcard (or explicit subdirectory) key. Using the wrong style reads
         # plausibly but can never match, so it only earns partial credit.
-        import os
-        import glob
+        # Validate autofs configuration on the active execution target.
+        master_result = execute_safe(["cat", "/etc/auto.master"])
+        master_lines = []
 
-        def _noncomment_lines(path):
-            try:
-                with open(path) as f:
-                    return [ln.strip() for ln in f
-                            if ln.strip() and not ln.strip().startswith('#')]
-            except OSError:
-                return []
+        if master_result.success:
+            master_lines = [
+                line.strip()
+                for line in master_result.stdout.splitlines()
+                if line.strip() and not line.strip().startswith("#")
+            ]
 
-        master_lines = _noncomment_lines('/etc/auto.master')
-        for extra in sorted(glob.glob('/etc/auto.master.d/*')):
-            if os.path.isfile(extra):
-                master_lines += _noncomment_lines(extra)
+        map_file = f"/etc/{self.map_name}"
+        map_result = execute_safe(["cat", map_file])
 
-        map_lines = [
-            ln
-            for path in glob.glob('/etc/auto.*') if os.path.isfile(path)
-            and os.path.basename(path) != 'auto.master'
-            for ln in _noncomment_lines(path)
-        ]
+        map_lines = []
 
-        has_direct_decl = any(ln.split()[0] == '/-' for ln in master_lines)
-        has_indirect_decl = any(ln.split()[0] == self.autofs_mount
-                                for ln in master_lines)
-        abs_key_in_map = any(ln.split()[0] == self.autofs_mount
-                             for ln in map_lines if ln.split())
+        if map_result.success:
+            map_lines = [
+                line.strip()
+                for line in map_result.stdout.splitlines()
+                if line.strip() and not line.strip().startswith("#")
+            ]
+
+        has_direct_decl = any(
+            line.split()[0] == "/-"
+            for line in master_lines
+            if line.split()
+        )
+
+        has_indirect_decl = any(
+            line.split()[0] == self.autofs_mount
+            for line in master_lines
+            if line.split()
+        )
+
+        abs_key_in_map = any(
+            line.split()[0] == self.autofs_mount
+            for line in map_lines
+            if line.split()
+        )
+
         wildcard_key_in_map = any(
-            ln.split()[0] == '*' and self.nfs_server in ln
-            for ln in map_lines if ln.split())
+            line.split()[0] == "*"
+            and self.nfs_server in line
+            and self.nfs_export in line
+            for line in map_lines
+            if line.split()
+        )
 
-        if self.map_type == 'direct':
+        if self.map_type == "direct":
             ok = has_direct_decl and abs_key_in_map
             wrong_style = has_indirect_decl
-            fix = (f"{self.autofs_mount} itself is the mount target — declare "
-                   f"a direct map (/- /etc/{self.map_name}) with "
-                   f"{self.autofs_mount} as the key")
-            ok_msg = f"Direct map declared (/-) with key {self.autofs_mount}"
+            ok_msg = (
+                f"Direct map declared (/-) with key {self.autofs_mount}"
+            )
         else:
             ok = has_indirect_decl and wildcard_key_in_map
-            wrong_style = has_direct_decl or (has_indirect_decl
-                                              and not wildcard_key_in_map)
-            fix = (f"{self.autofs_mount} is an automount directory — declare "
-                   f"'{self.autofs_mount} /etc/{self.map_name}' in the master "
-                   f"map with a wildcard key "
-                   f"(* -rw {self.nfs_server}:{self.nfs_export}/&)")
-            ok_msg = (f"Indirect map declared for {self.autofs_mount} with a "
-                      f"wildcard key")
+            wrong_style = has_direct_decl or (
+                has_indirect_decl and not wildcard_key_in_map
+            )
+            ok_msg = (
+                f"Indirect map declared for {self.autofs_mount} "
+                "with a wildcard key"
+            )
 
         if ok:
             checks.append(ValidationCheck(
                 name="master_entry",
                 passed=True,
                 points=5,
-                message=ok_msg
+                message=ok_msg,
             ))
             total_points += 5
         elif wrong_style:
@@ -542,7 +557,7 @@ class ConfigureAutofsTask(BaseTask):
                 passed=False,
                 points=2,
                 max_points=5,
-                message=f"Map style doesn't match the question — {fix}"
+                message="Map style does not match the requested task",
             ))
             total_points += 2
         else:
@@ -551,38 +566,25 @@ class ConfigureAutofsTask(BaseTask):
                 passed=False,
                 points=0,
                 max_points=5,
-                message="No autofs master map entry found"
+                message="No valid autofs master map entry found",
             ))
 
-        # Check 4: Map file exists (4 points)
-        map_file = f'/etc/{self.map_name}'
-        if validate_file_exists(map_file):
+        if map_result.success:
             checks.append(ValidationCheck(
                 name="map_file",
                 passed=True,
                 points=4,
-                message=f"Map file {map_file} exists"
+                message=f"Map file {map_file} exists",
             ))
             total_points += 4
         else:
-            # Check for any auto.* file
-            result = execute_safe(['ls', '/etc/auto.*'])
-            if result.success:
-                checks.append(ValidationCheck(
-                    name="map_file",
-                    passed=True,
-                    points=2,
-                    message="Some autofs map files exist"
-                ))
-                total_points += 2
-            else:
-                checks.append(ValidationCheck(
-                    name="map_file",
-                    passed=False,
-                    points=0,
-                    max_points=4,
-                    message="No autofs map file found"
-                ))
+            checks.append(ValidationCheck(
+                name="map_file",
+                passed=False,
+                points=0,
+                max_points=4,
+                message=f"Map file {map_file} was not found",
+            ))
 
         passed = total_points >= (self.points * 0.7)
         return ValidationResult(self.id, passed, total_points, self.points, checks)
