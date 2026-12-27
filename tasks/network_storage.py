@@ -319,7 +319,7 @@ class PersistentNFSMountTask(BaseTask):
 class ConfigureAutofsTask(BaseTask):
     """Configure autofs for automatic mounting."""
 
-    requires_nfs_server = True
+    requires_nfs_server = False
 
     def __init__(self):
         super().__init__(
