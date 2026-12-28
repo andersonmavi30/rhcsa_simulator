@@ -594,7 +594,7 @@ class ConfigureAutofsTask(BaseTask):
 class AutofsHomeDirectoriesTask(BaseTask):
     """Configure autofs for NFS home directories."""
 
-    requires_nfs_server = True
+    requires_nfs_server = False
 
     def __init__(self):
         super().__init__(

@@ -88,7 +88,7 @@ def test_registry_has_26_categories_and_routes_network_storage_to_vm3():
         for cls in nfs_classes:
             task = cls()
             target, vm_id = target_for_task(task)
-            if task.id == "autofs_basic_001":
+            if task.id in ("autofs_basic_001", "autofs_home_001"):
                 assert vm_id == "vm2", f"{task.id} routed to {vm_id} instead of vm2"
                 assert target.host == "10.10.30.17"
             else:
