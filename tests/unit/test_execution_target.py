@@ -716,13 +716,25 @@ def test_extend_filesystem_inject_and_validate_route_remotely(
     target = lab_target("10.10.30.17", name="vm2")
     task.set_execution_target(target, vm_id="vm2")
 
-    # inject_fault must call mkdir -p remotely (never local os.makedirs)
-    mock_lab_run.return_value = (0, "")
+    # inject_fault must probe remote disks, skip /dev/sda (has partitions),
+    # pick unused /dev/sdb, and call mkdir -p remotely (never local os.makedirs)
+    def _fake_inject_run(script, host=None, user=None, timeout=120):
+        if "'lsblk' '-dnpo'" in script:
+            return 0, "/dev/sda disk\n/dev/sdb disk\n"
+        if "'lsblk' '-nr' '-o' 'NAME' '/dev/sda'" in script:
+            return 0, "sda\nsda1\nsda2\n"
+        if "'lsblk' '-nr' '-o' 'NAME' '/dev/sdb'" in script:
+            return 0, "sdb\n"
+        return 0, ""
+
+    mock_lab_run.side_effect = _fake_inject_run
     with patch("tasks.troubleshooting.save_fault_state"), \
          use_execution_target(target):
         ok, _msg = task.inject_fault()
     assert ok is True
     scripts = [c.args[0] for c in mock_lab_run.call_args_list]
+    assert any("'pvcreate' '-ff' '-y' '/dev/sdb'" in s for s in scripts)
+    assert not any("'/dev/sda'" in s and "pvcreate" in s for s in scripts)
     assert any("'mkdir' '-p' '/mnt/practice_extend'" in s for s in scripts)
 
     # validate must read fstype (blkid), mount point (findmnt), and size (df -Pm) remotely
