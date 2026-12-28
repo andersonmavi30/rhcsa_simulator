@@ -238,10 +238,20 @@ class SafeCommandExecutor:
                     if arg.startswith('-'):
                         continue
                     # Only allow reading specific system files
-                    safe_paths = ['/etc/passwd', '/etc/group', '/etc/hosts',
-                                 '/etc/hostname', '/etc/resolv.conf', '/etc/fstab',
-                                 '/etc/auto.master', '/etc/auto.shares',
-                                 '/proc/', '/sys/']
+                    safe_paths = [
+                        '/etc/passwd',
+                        '/etc/group',
+                        '/etc/hosts',
+                        '/etc/hostname',
+                        '/etc/resolv.conf',
+                        '/etc/fstab',
+                        '/etc/auto.master',
+                        '/etc/auto.shares',
+                        '/etc/auto.home',
+                        '/etc/auto.data',
+                        '/proc/',
+                        '/sys/',
+                    ]
                     if not any(arg.startswith(path) for path in safe_paths):
                         logger.warning(f"Attempting to read potentially unsafe file: {arg}")
 
