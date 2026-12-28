@@ -13,6 +13,7 @@ from validators.system_validators import (
     validate_persistent_mount, validate_swap_active, get_total_swap
 )
 from validators.file_validators import validate_file_contains
+from validators.safe_executor import execute_safe
 from utils.helpers import get_practice_device, get_practice_lv
 
 
@@ -504,7 +505,6 @@ class ExtendFilesystemTask(BaseTask):
         return self
 
     def inject_fault(self):
-        import os
         from core.execution_target import run_compat as _target_run
 
         pv_dev, vg, lv, mp = self.pv_dev, self.vg_name, self.lv_name, self.mount_point
@@ -524,7 +524,13 @@ class ExtendFilesystemTask(BaseTask):
         r = _target_run(['mkfs.ext4', '-F', self.device], capture_output=True, text=True)
         if r.returncode != 0:
             return False, f"mkfs.ext4 failed: {r.stderr.strip()}"
-        os.makedirs(mp, exist_ok=True)
+        r = _target_run(
+            ['mkdir', '-p', mp],
+            capture_output=True,
+            text=True,
+        )
+        if r.returncode != 0:
+            return False, f"mkdir failed: {r.stderr.strip()}"
         r = _target_run(['mount', self.device, mp], capture_output=True, text=True)
         if r.returncode != 0:
             return False, f"mount failed: {r.stderr.strip()}"
@@ -581,9 +587,6 @@ class ExtendFilesystemTask(BaseTask):
             ))
 
         # Check 2: Filesystem size (7 points)
-        # This is a simplified check - in practice, we'd check the actual filesystem size
-        # For now, just verify the filesystem exists and is accessible
-        import os
         mounts = get_mounted_devices()
         mount_point = None
         for m in mounts:
@@ -592,9 +595,14 @@ class ExtendFilesystemTask(BaseTask):
                 break
 
         if mount_point:
+            size_result = execute_safe(['df', '-BM', '--output=size', mount_point])
             try:
-                stat = os.statvfs(mount_point)
-                size_mb = (stat.f_blocks * stat.f_frsize) / (1024 * 1024)
+                if not size_result.success or not size_result.stdout.strip():
+                    raise RuntimeError(
+                        size_result.stderr.strip() or "df returned no output"
+                    )
+                size_line = size_result.stdout.strip().splitlines()[-1].strip()
+                size_mb = float(size_line.rstrip('Mm'))
                 tolerance = self.expected_size_mb * 0.1  # 10% tolerance
 
                 if abs(size_mb - self.expected_size_mb) <= tolerance:
@@ -627,7 +635,7 @@ class ExtendFilesystemTask(BaseTask):
                 passed=False,
                 points=0,
                 max_points=7,
-                message=f"Filesystem not mounted or not accessible"
+                message="Filesystem not mounted or not accessible"
             ))
 
         passed = total_points >= (self.points * 0.7)

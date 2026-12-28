@@ -691,3 +691,53 @@ def test_autofs_home_validates_remotely_via_execute_safe(
 
     mock_target_local_run.assert_not_called()
     mock_executor_local_run.assert_not_called()
+
+
+@patch("validators.safe_executor.subprocess.run")
+@patch("core.execution_target.subprocess.run")
+@patch("core.lab_machine.run")
+def test_extend_filesystem_inject_and_validate_route_remotely(
+    mock_lab_run,
+    mock_target_local_run,
+    mock_executor_local_run,
+):
+    from core.execution_target import use_execution_target
+    from core.validator import ValidationEngine
+    from tasks.filesystems import ExtendFilesystemTask
+
+    task = ExtendFilesystemTask()
+    task.pv_dev = "/dev/loop0"
+    task.vg_name = "vg_practice"
+    task.lv_name = "lv_practice"
+    task.device = "/dev/vg_practice/lv_practice"
+    task.mount_point = "/mnt/practice_extend"
+    task.fstype = "ext4"
+    task.expected_size_mb = 200
+    target = lab_target("10.10.30.17", name="vm2")
+    task.set_execution_target(target, vm_id="vm2")
+
+    # inject_fault must call mkdir -p remotely (never local os.makedirs)
+    mock_lab_run.return_value = (0, "")
+    with patch("tasks.troubleshooting.save_fault_state"), \
+         use_execution_target(target):
+        ok, _msg = task.inject_fault()
+    assert ok is True
+    scripts = [c.args[0] for c in mock_lab_run.call_args_list]
+    assert any("'mkdir' '-p' '/mnt/practice_extend'" in s for s in scripts)
+
+    # validate must read fstype, mounts, and df size remotely (never local os.statvfs)
+    mock_lab_run.reset_mock()
+    mock_lab_run.side_effect = [
+        (0, "ext4\n"),
+        (0, "/dev/vg_practice/lv_practice on /mnt/practice_extend type ext4 (rw)\n"),
+        (0, "1M-blocks\n200M\n"),
+    ]
+    result = ValidationEngine().validate_task(task)
+    by_name = {c.name: c for c in result.checks}
+    assert by_name["filesystem_type"].passed is True
+    assert by_name["filesystem_size"].passed is True
+    assert result.passed is True
+    assert result.score == 10
+
+    mock_target_local_run.assert_not_called()
+    mock_executor_local_run.assert_not_called()
