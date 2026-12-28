@@ -40,6 +40,27 @@ class CreateSwapPartitionTask(BaseTask):
         self.device = None
         self.size_mb = None
 
+    def resolve_target_resources(self):
+        from core.execution_target import get_free_practice_disk
+
+        if not self.execution_target.is_remote:
+            return self
+
+        disk = get_free_practice_disk()
+        if not disk:
+            raise RuntimeError(
+                "No unused practice disk was found on the execution target"
+            )
+        self.loop_device = disk
+        self.device = partition_device(disk, 1)
+        if self.size_mb is not None:
+            self.generate(
+                size_mb=self.size_mb,
+                loop_device=self.loop_device,
+                device=self.device,
+            )
+        return self
+
     def generate(self, **params):
         # Practice loop disks are 500MB; a 512MB partition can't fit (≈498MB
         # usable after the 1MiB alignment offset). Keep sizes comfortably below.

@@ -201,6 +201,21 @@ class CreatePVTask(BaseTask):
         self.requires_persistence = True
         self.device = None
 
+    def resolve_target_resources(self):
+        from core.execution_target import get_free_practice_disk
+
+        if not self.execution_target.is_remote:
+            return self
+
+        disk = get_free_practice_disk()
+        if not disk:
+            raise RuntimeError(
+                "No unused practice disk was found on the execution target"
+            )
+        self.device = disk
+        self.generate(device=disk)
+        return self
+
     def generate(self, **params):
         # Use provided device, or detect an available one
         self.device = params.get('device')
@@ -845,13 +860,35 @@ class ExtendVGTask(BaseTask):
         self.base_device = None   # device the VG is built on (injected)
         self.new_device = None    # device user must add
 
+    def resolve_target_resources(self):
+        from core.execution_target import get_free_practice_disks
+
+        if not self.execution_target.is_remote:
+            return self
+
+        disks = get_free_practice_disks(count=2)
+        if len(disks) < 2:
+            raise RuntimeError(
+                "Need 2 unused practice disks on the execution target"
+            )
+        self.base_device, self.new_device = disks[0], disks[1]
+        self.generate(
+            vg_name=self.vg_name,
+            base_device=self.base_device,
+            new_device=self.new_device,
+        )
+        return self
+
     def generate(self, **params):
         from utils.helpers import (device_allocation_active, allocate_practice_device,
                                     get_loop_devices)
         self.vg_name = params.get('vg_name', f'vg_ext{_uid()}')
 
         # Needs two distinct devices: one to build the VG on, one to add.
-        if device_allocation_active():
+        if params.get('base_device') and params.get('new_device'):
+            self.base_device = params['base_device']
+            self.new_device = params['new_device']
+        elif device_allocation_active():
             self.base_device = params.get('base_device') or allocate_practice_device() or '/dev/loop0'
             self.new_device = params.get('new_device') or allocate_practice_device() or '/dev/loop1'
         else:

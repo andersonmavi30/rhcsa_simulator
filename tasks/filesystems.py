@@ -504,49 +504,30 @@ class ExtendFilesystemTask(BaseTask):
         ]
         return self
 
+    def resolve_target_resources(self):
+        from core.execution_target import get_free_practice_disk
+
+        if not self.execution_target.is_remote and self.pv_dev:
+            return self
+
+        self.pv_dev = get_free_practice_disk()
+        if not self.pv_dev:
+            raise RuntimeError(
+                "No unused practice disk was found on the execution target"
+            )
+        return self
+
     def inject_fault(self):
-        from core.execution_target import run_compat as _target_run
-
-        vg, lv, mp = self.vg_name, self.lv_name, self.mount_point
-
-        # Select an unused whole disk on the active execution target.
-        probe = _target_run(
-            [
-                "lsblk",
-                "-dnpo",
-                "NAME,TYPE,MOUNTPOINT",
-            ],
-            capture_output=True,
-            text=True,
+        from core.execution_target import (
+            get_free_practice_disk,
+            run_compat as _target_run,
         )
 
-        if probe.returncode != 0:
-            return False, f"Could not inspect remote disks: {probe.stderr.strip()}"
-
-        pv_dev = None
-
-        for line in probe.stdout.splitlines():
-            fields = line.split()
-            if len(fields) >= 2:
-                device, device_type = fields[:2]
-                mountpoint = fields[2] if len(fields) >= 3 else ""
-
-                if device_type == "disk" and not mountpoint:
-                    # Never pick an OS disk whose partitions/LVs are in use.
-                    children = _target_run(
-                        ["lsblk", "-nr", "-o", "NAME", device],
-                        capture_output=True,
-                        text=True,
-                    )
-                    if (
-                        children.returncode == 0
-                        and len(children.stdout.splitlines()) == 1
-                    ):
-                        pv_dev = device
-                        break
-
+        vg, lv, mp = self.vg_name, self.lv_name, self.mount_point
+        pv_dev = self.pv_dev or get_free_practice_disk()
         if not pv_dev:
             return False, "No unused practice disk available on the target VM"
+        self.pv_dev = pv_dev
 
         r = _target_run(['pvcreate', '-ff', '-y', pv_dev], capture_output=True, text=True)
         if r.returncode != 0:

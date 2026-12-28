@@ -27,6 +27,16 @@ def _random_device():
     never reference a device the student cannot use.
     """
     try:
+        from core.execution_target import get_active_target, get_free_practice_disk
+
+        active = get_active_target()
+        if active is not None and active.is_remote:
+            disk = get_free_practice_disk()
+            if disk:
+                return disk
+    except Exception:
+        pass
+    try:
         from utils.helpers import get_practice_device
         device = get_practice_device()
         if device:
@@ -35,6 +45,23 @@ def _random_device():
         pass
     # Last-resort fallback so tasks can still display a description
     return '/dev/sdb'
+
+
+def _resolve_partition_disk(task):
+    """Resolve an unused whole disk on a remote target and refresh task params."""
+    from core.execution_target import get_free_practice_disk
+
+    if not task.execution_target.is_remote:
+        return task
+
+    disk = get_free_practice_disk()
+    if not disk:
+        raise RuntimeError(
+            "No unused practice disk was found on the execution target"
+        )
+    task.device = disk
+    task.params["device"] = disk
+    return task
 
 
 def _partition_dev(device, number):
