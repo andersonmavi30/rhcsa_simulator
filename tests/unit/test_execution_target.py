@@ -725,12 +725,16 @@ def test_extend_filesystem_inject_and_validate_route_remotely(
     scripts = [c.args[0] for c in mock_lab_run.call_args_list]
     assert any("'mkdir' '-p' '/mnt/practice_extend'" in s for s in scripts)
 
-    # validate must read fstype, mounts, and df size remotely (never local os.statvfs)
+    # validate must read fstype (blkid), mount point (findmnt), and size (df -Pm) remotely
     mock_lab_run.reset_mock()
     mock_lab_run.side_effect = [
         (0, "ext4\n"),
-        (0, "/dev/vg_practice/lv_practice on /mnt/practice_extend type ext4 (rw)\n"),
-        (0, "1M-blocks\n200M\n"),
+        (0, "/mnt/practice_extend\n"),
+        (
+            0,
+            "Filesystem 1048576-blocks Used Available Capacity Mounted on\n"
+            "/dev/mapper/vg_practice-lv_practice 200 10 190 5% /mnt/practice_extend\n",
+        ),
     ]
     result = ValidationEngine().validate_task(task)
     by_name = {c.name: c for c in result.checks}
@@ -738,6 +742,11 @@ def test_extend_filesystem_inject_and_validate_route_remotely(
     assert by_name["filesystem_size"].passed is True
     assert result.passed is True
     assert result.score == 10
+
+    called = [c.args[0] for c in mock_lab_run.call_args_list]
+    assert any("'blkid'" in s for s in called)
+    assert any("'findmnt'" in s for s in called)
+    assert any("'df' '-Pm'" in s for s in called)
 
     mock_target_local_run.assert_not_called()
     mock_executor_local_run.assert_not_called()

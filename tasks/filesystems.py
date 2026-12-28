@@ -568,7 +568,14 @@ class ExtendFilesystemTask(BaseTask):
         total_points = 0
 
         # Check 1: Filesystem type correct (3 points)
-        actual_fstype = get_filesystem_type(self.device)
+        from core.execution_target import run_compat as _target_run
+
+        fstype_result = _target_run(
+            ['blkid', '-o', 'value', '-s', 'TYPE', self.device],
+            capture_output=True,
+            text=True,
+        )
+        actual_fstype = fstype_result.stdout.strip()
         if actual_fstype == self.fstype:
             checks.append(ValidationCheck(
                 name="filesystem_type",
@@ -587,22 +594,27 @@ class ExtendFilesystemTask(BaseTask):
             ))
 
         # Check 2: Filesystem size (7 points)
-        mounts = get_mounted_devices()
-        mount_point = None
-        for m in mounts:
-            if self.device in m['device']:
-                mount_point = m['mount_point']
-                break
+        mount_result = _target_run(
+            ['findmnt', '-n', '-o', 'TARGET', self.device],
+            capture_output=True,
+            text=True,
+        )
+        mount_point = mount_result.stdout.strip()
 
         if mount_point:
-            size_result = execute_safe(['df', '-BM', '--output=size', mount_point])
             try:
-                if not size_result.success or not size_result.stdout.strip():
-                    raise RuntimeError(
-                        size_result.stderr.strip() or "df returned no output"
-                    )
-                size_line = size_result.stdout.strip().splitlines()[-1].strip()
-                size_mb = float(size_line.rstrip('Mm'))
+                df_result = _target_run(
+                    ['df', '-Pm', mount_point],
+                    capture_output=True,
+                    text=True,
+                )
+
+                if df_result.returncode != 0:
+                    raise RuntimeError(df_result.stderr.strip())
+
+                data_line = df_result.stdout.splitlines()[-1]
+                # df -Pm already reports 1048576-byte (1 MiB) blocks.
+                size_mb = int(data_line.split()[1])
                 tolerance = self.expected_size_mb * 0.1  # 10% tolerance
 
                 if abs(size_mb - self.expected_size_mb) <= tolerance:
