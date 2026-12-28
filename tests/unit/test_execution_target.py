@@ -706,7 +706,7 @@ def test_extend_filesystem_inject_and_validate_route_remotely(
     from tasks.filesystems import ExtendFilesystemTask
 
     task = ExtendFilesystemTask()
-    task.pv_dev = "/dev/loop0"
+    task.pv_dev = None
     task.vg_name = "vg_practice"
     task.lv_name = "lv_practice"
     task.device = "/dev/vg_practice/lv_practice"
@@ -716,8 +716,8 @@ def test_extend_filesystem_inject_and_validate_route_remotely(
     target = lab_target("10.10.30.17", name="vm2")
     task.set_execution_target(target, vm_id="vm2")
 
-    # inject_fault must probe remote disks, skip /dev/sda (has partitions),
-    # pick unused /dev/sdb, and call mkdir -p remotely (never local os.makedirs)
+    # resolve_target_resources + inject_fault must probe remote disks, skip
+    # /dev/sda (has partitions), pick unused /dev/sdb, and call mkdir -p remotely
     def _fake_inject_run(script, host=None, user=None, timeout=120):
         if "'lsblk' '-dnpo'" in script:
             return 0, "/dev/sda disk\n/dev/sdb disk\n"
@@ -730,8 +730,10 @@ def test_extend_filesystem_inject_and_validate_route_remotely(
     mock_lab_run.side_effect = _fake_inject_run
     with patch("tasks.troubleshooting.save_fault_state"), \
          use_execution_target(target):
+        task.resolve_target_resources()
         ok, _msg = task.inject_fault()
     assert ok is True
+    assert task.pv_dev == "/dev/sdb"
     scripts = [c.args[0] for c in mock_lab_run.call_args_list]
     assert any("'pvcreate' '-ff' '-y' '/dev/sdb'" in s for s in scripts)
     assert not any("'/dev/sda'" in s and "pvcreate" in s for s in scripts)
@@ -762,3 +764,73 @@ def test_extend_filesystem_inject_and_validate_route_remotely(
 
     mock_target_local_run.assert_not_called()
     mock_executor_local_run.assert_not_called()
+
+
+@patch("core.execution_target.subprocess.run")
+@patch("core.lab_machine.run")
+def test_get_free_practice_disk_works_for_nvme_and_skips_os_disk(
+    mock_lab_run,
+    mock_local_run,
+):
+    from core.execution_target import get_free_practice_disks, use_execution_target
+
+    def _fake_run(script, host=None, user=None, timeout=120):
+        if "'lsblk' '-dnpo'" in script:
+            return 0, "/dev/nvme0n1 disk\n/dev/nvme0n2 disk\n/dev/vdb disk\n"
+        if "'/dev/nvme0n1'" in script:
+            return 0, "nvme0n1\nnvme0n1p1\nnvme0n1p2\n"
+        if "'/dev/nvme0n2'" in script:
+            return 0, "nvme0n2\n"
+        if "'/dev/vdb'" in script:
+            return 0, "vdb\n"
+        return 0, ""
+
+    mock_lab_run.side_effect = _fake_run
+    target = lab_target("10.10.30.17", name="vm2")
+    with use_execution_target(target):
+        disks = get_free_practice_disks(count=2)
+
+    assert disks == ["/dev/nvme0n2", "/dev/vdb"]
+    mock_local_run.assert_not_called()
+
+
+@patch("core.lab_machine.run")
+def test_lvm_and_swap_resolve_target_resources_on_remote_vm(mock_lab_run):
+    from core.execution_target import use_execution_target
+    from tasks.lvm import CreatePVTask, ExtendVGTask
+    from tasks.swap import CreateSwapPartitionTask
+
+    def _fake_run(script, host=None, user=None, timeout=120):
+        if "'lsblk' '-dnpo'" in script:
+            return 0, "/dev/sda disk\n/dev/nvme0n2 disk\n/dev/nvme0n3 disk\n"
+        if "'/dev/sda'" in script:
+            return 0, "sda\nsda1\n"
+        if "'/dev/nvme0n2'" in script:
+            return 0, "nvme0n2\n"
+        if "'/dev/nvme0n3'" in script:
+            return 0, "nvme0n3\n"
+        return 0, ""
+
+    mock_lab_run.side_effect = _fake_run
+    target = lab_target("10.10.30.17", name="vm2")
+
+    pv_task = CreatePVTask()
+    pv_task.set_execution_target(target, vm_id="vm2")
+    ext_vg = ExtendVGTask()
+    ext_vg.set_execution_target(target, vm_id="vm2")
+    swap_task = CreateSwapPartitionTask()
+    swap_task.generate(size_mb=256)
+    swap_task.set_execution_target(target, vm_id="vm2")
+
+    with use_execution_target(target):
+        pv_task.resolve_target_resources()
+        ext_vg.resolve_target_resources()
+        swap_task.resolve_target_resources()
+
+    assert pv_task.device == "/dev/nvme0n2"
+    assert "/dev/nvme0n2" in pv_task.description
+    assert ext_vg.base_device == "/dev/nvme0n2"
+    assert ext_vg.new_device == "/dev/nvme0n3"
+    assert "/dev/nvme0n3" in ext_vg.description
+    assert swap_task.loop_device == "/dev/nvme0n2"
+    assert swap_task.device == "/dev/nvme0n2p1"
