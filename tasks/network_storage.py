@@ -688,22 +688,27 @@ class AutofsHomeDirectoriesTask(BaseTask):
                 message="autofs service not running"
             ))
 
-        # Check 2: auto.master has /home entry (6 points)
-        home_entry = False
-        try:
-            with open('/etc/auto.master', 'r') as f:
-                content = f.read()
-                if '/home' in content and 'auto.' in content:
-                    home_entry = True
-        except Exception:
-            pass
+        # Check 2: validate auto.master on the active execution target.
+        master_result = execute_safe(["cat", "/etc/auto.master"])
+
+        master_content = (
+            master_result.stdout
+            if master_result.success
+            else ""
+        )
+
+        home_entry = any(
+            line.split()[:2] == ["/home/guests", "/etc/auto.home"]
+            for line in master_content.splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        )
 
         if home_entry:
             checks.append(ValidationCheck(
                 name="master_home",
                 passed=True,
                 points=6,
-                message="auto.master has /home configuration"
+                message="auto.master has /home/guests configuration",
             ))
             total_points += 6
         else:
@@ -712,28 +717,33 @@ class AutofsHomeDirectoriesTask(BaseTask):
                 passed=False,
                 points=0,
                 max_points=6,
-                message="auto.master missing /home configuration"
+                message="auto.master missing /home/guests configuration",
             ))
 
-        # Check 3: Map file with wildcard (8 points)
-        wildcard_found = False
-        for map_file in ['/etc/auto.home', '/etc/auto.guests', '/etc/auto.nfs']:
-            if validate_file_exists(map_file):
-                try:
-                    with open(map_file, 'r') as f:
-                        content = f.read()
-                        if '*' in content and '&' in content:
-                            wildcard_found = True
-                            break
-                except Exception:
-                    pass
+        # Check 3: validate the wildcard map on the active target.
+        map_result = execute_safe(["cat", "/etc/auto.home"])
+
+        map_content = (
+            map_result.stdout
+            if map_result.success
+            else ""
+        )
+
+        wildcard_found = any(
+            line.split()[0] == "*"
+            and "&" in line
+            and self.nfs_server in line
+            and self.home_export in line
+            for line in map_content.splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        )
 
         if wildcard_found:
             checks.append(ValidationCheck(
                 name="wildcard_map",
                 passed=True,
                 points=8,
-                message="Map file with wildcard substitution found"
+                message="Map file with wildcard substitution found",
             ))
             total_points += 8
         else:
@@ -742,7 +752,7 @@ class AutofsHomeDirectoriesTask(BaseTask):
                 passed=False,
                 points=0,
                 max_points=8,
-                message="No wildcard (*) map for home directories"
+                message="No wildcard (*) map for home directories",
             ))
 
         passed = total_points >= (self.points * 0.7)

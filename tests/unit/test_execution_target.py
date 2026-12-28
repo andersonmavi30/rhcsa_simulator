@@ -641,3 +641,53 @@ def test_configure_autofs_validates_remotely_via_execute_safe(
 
     mock_target_local_run.assert_not_called()
     mock_executor_local_run.assert_not_called()
+
+
+@patch("validators.safe_executor.subprocess.run")
+@patch("core.execution_target.subprocess.run")
+@patch("core.lab_machine.run")
+def test_autofs_home_validates_remotely_via_execute_safe(
+    mock_lab_run,
+    mock_target_local_run,
+    mock_executor_local_run,
+):
+    from core.validator import ValidationEngine
+    from tasks.network_storage import AutofsHomeDirectoriesTask
+
+    # Valid case
+    task = AutofsHomeDirectoriesTask()
+    task.generate(
+        server="10.10.30.18",
+        export="/exports/rhcsa/guests",
+    )
+    task.set_execution_target(lab_target("10.10.30.17", name="vm2"), vm_id="vm2")
+    mock_lab_run.side_effect = [
+        (0, "active"),
+        (0, "enabled"),
+        (0, "/home/guests /etc/auto.home\n"),
+        (0, "* -rw,sync 10.10.30.18:/exports/rhcsa/guests/&\n"),
+    ]
+    res = ValidationEngine().validate_task(task)
+    by_name = {c.name: c for c in res.checks}
+    assert by_name["master_home"].passed is True
+    assert by_name["master_home"].points == 6
+    assert by_name["wildcard_map"].passed is True
+    assert by_name["wildcard_map"].points == 8
+    assert res.score == 18
+
+    # Missing/invalid config case
+    mock_lab_run.side_effect = [
+        (0, "active"),
+        (0, "enabled"),
+        (0, "# /home/guests /etc/auto.home\n"),
+        (1, "No such file or directory"),
+    ]
+    fail_res = ValidationEngine().validate_task(task)
+    fail_by_name = {c.name: c for c in fail_res.checks}
+    assert fail_by_name["master_home"].passed is False
+    assert fail_by_name["master_home"].points == 0
+    assert fail_by_name["wildcard_map"].passed is False
+    assert fail_by_name["wildcard_map"].points == 0
+
+    mock_target_local_run.assert_not_called()
+    mock_executor_local_run.assert_not_called()
