@@ -318,7 +318,7 @@ class ExamSession:
     def _assign_execution_targets(self):
         """Resolve and attach the ExecutionTarget for every task in the exam."""
         try:
-            from core.execution_target import target_for_task
+            from core.execution_target import target_for_task, use_execution_target
         except Exception as exc:
             logger.warning("Could not load target_for_task: %s", exc)
             return
@@ -327,6 +327,9 @@ class ExamSession:
             try:
                 target, vm_id = target_for_task(task)
                 task.set_execution_target(target, vm_id=vm_id)
+                if hasattr(task, "resolve_target_resources"):
+                    with use_execution_target(target):
+                        task.resolve_target_resources()
                 logger.info(
                     "execution target assigned: %s -> %s",
                     getattr(task, "id", "?"),

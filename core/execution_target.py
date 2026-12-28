@@ -82,6 +82,54 @@ def popen_detached(command, timeout=30):
     return subprocess.Popen(list(command))
 
 
+def get_free_practice_disks(count=1, timeout=30, exclude=None):
+    """Return up to `count` unused whole disks from the active execution target.
+
+    Checks both that the disk itself has no mountpoint and that it has no child
+    partitions/LVs underneath it, so OS disks (e.g. /dev/sda, /dev/nvme0n1) are
+    never returned.
+    """
+    target = get_active_target()
+    runner = target if target is not None else local_target(timeout=timeout)
+    excluded = set(exclude or ())
+
+    result = runner.run(
+        ["lsblk", "-dnpo", "NAME,TYPE,MOUNTPOINT"],
+        timeout=timeout,
+    )
+    if not result.success:
+        return []
+
+    disks = []
+    for line in result.stdout.splitlines():
+        fields = line.split()
+        if len(fields) < 2:
+            continue
+
+        device, device_type = fields[:2]
+        mountpoint = fields[2] if len(fields) > 2 else ""
+
+        if device in excluded or device_type != "disk" or mountpoint:
+            continue
+
+        children = runner.run(
+            ["lsblk", "-nr", "-o", "NAME", device],
+            timeout=timeout,
+        )
+        if children.returncode == 0 and len(children.stdout.splitlines()) == 1:
+            disks.append(device)
+            if len(disks) >= count:
+                break
+
+    return disks
+
+
+def get_free_practice_disk(timeout=30, exclude=None):
+    """Return an unused whole disk from the active execution target."""
+    disks = get_free_practice_disks(count=1, timeout=timeout, exclude=exclude)
+    return disks[0] if disks else None
+
+
 @dataclass
 class ExecutionTarget:
     """Common command-execution interface for a task."""

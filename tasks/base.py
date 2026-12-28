@@ -147,6 +147,10 @@ class BaseTask(ABC):
             return "rescue_vm"
         return "practice_vm"
 
+    def resolve_target_resources(self):
+        """Resolve target-specific resources such as practice disks."""
+        return self
+
     def generate(self, **params):
         """Generate task with randomized parameters. Returns self."""
         pass

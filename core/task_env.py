@@ -94,10 +94,14 @@ def setup_task(task, verbose=True):
     state = {'fault': False, 'setup': False}
 
     try:
-        from core.execution_target import target_for_task
+        from core.execution_target import target_for_task, use_execution_target
 
         target, vm_id = target_for_task(task)
         task.set_execution_target(target, vm_id=vm_id)
+
+        if hasattr(task, "resolve_target_resources"):
+            with use_execution_target(target):
+                task.resolve_target_resources()
 
         logger.info(
             "execution target assigned: %s -> %s",
