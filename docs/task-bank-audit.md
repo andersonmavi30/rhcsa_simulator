@@ -120,3 +120,7 @@ Official modes exclude all `challenge_only=True` tasks. Challenge mode selects o
 ## Remaining work
 
 No uncovered simulator objective groups remain. Future work is limited to expanding variants, adding deeper per-statement traceability, and validating package/service-dependent scenarios on fully provisioned RHEL environments.
+
+## Runtime audit (2026-12-29)
+
+See [task-bank runtime audit](task-bank-runtime-audit.md) and the [per-task matrix](task-bank-audit.csv).

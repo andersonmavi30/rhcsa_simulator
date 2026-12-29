@@ -2,6 +2,8 @@
 System-level validators for LVM, networking, filesystems, etc.
 """
 
+from core import target_fs
+
 import logging
 import json
 from validators.safe_executor import execute_safe
@@ -406,7 +408,9 @@ def get_nmcli_connection_info(connection_name):
         for line in result.stdout.split('\n'):
             if ':' in line:
                 key, value = line.split(':', 1)
-                info[key] = value
+                # nmcli -t escapes colon and backslash in values (notably IPv6).
+                import re
+                info[key] = re.sub(r'\\([:\\])', r'\1', value)
         return info
     return None
 
@@ -541,7 +545,7 @@ def validate_archive_contains(archive_path, file_path):
     """
     result = execute_safe(['tar', '-tf', archive_path])
     if result.success:
-        return file_path in result.stdout
+        return file_path.lstrip("/") in {line.removeprefix("./").lstrip("/") for line in result.stdout.splitlines()}
     return False
 
 
@@ -654,11 +658,11 @@ def get_grub_cmdline():
     Returns:
         str: Command line parameters or None
     """
-    result = execute_safe(['grep', '^GRUB_CMDLINE_LINUX=', '/etc/default/grub'])
+    result = execute_safe(['grubby', '--info=DEFAULT'])
     if result.success:
-        line = result.stdout.strip()
-        if '=' in line:
-            return line.split('=', 1)[1].strip('"\'')
+        for line in result.stdout.splitlines():
+            if line.startswith('args='):
+                return line.split('=', 1)[1].strip('"\'')
     return None
 
 
@@ -692,7 +696,7 @@ def validate_grub_parameter_value(parameter, expected_value):
     cmdline = get_grub_cmdline()
     if cmdline:
         search_str = f"{parameter}={expected_value}"
-        return search_str in cmdline
+        return search_str in cmdline.split()
     return False
 
 
@@ -712,6 +716,6 @@ def is_grub_config_updated():
     ]
 
     for path in grub_cfg_paths:
-        if os.path.exists(path):
+        if target_fs.exists(path):
             return True
     return False

@@ -3,6 +3,8 @@ Repository management tasks for RHCSA EX200 v10 exam.
 Covers configuring, enabling, disabling, and troubleshooting DNF repositories.
 """
 
+from core import target_fs
+
 import random
 import re
 import logging
@@ -1025,7 +1027,7 @@ class AddThirdPartyRepoTask(BaseTask):
         self.gpgcheck = config.get('gpgcheck', 1)
         self.gpg_key_url = config['gpg_key_url']
 
-        repo_path = Path(f"/etc/yum.repos.d/{self.repo_id}.repo")
+        repo_path = target_fs.path(f"/etc/yum.repos.d/{self.repo_id}.repo")
         try:
             self._repo_file_existed_before = repo_path.exists()
             self._repo_file_content_before = (

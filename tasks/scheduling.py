@@ -3,6 +3,8 @@ Task scheduling tasks for RHCSA EX200 v10 exam (cron, at).
 Systemd timers are in systemd_timers.py.
 """
 
+from core import target_fs
+
 import random
 import os
 import logging
@@ -81,8 +83,8 @@ class CreateCronJobTask(BaseTask):
         ]
 
         commands = [
-            '/usr/bin/backup.sh',
-            '/usr/local/bin/cleanup.sh',
+            '/usr/bin/true',
+            '/usr/bin/true',
             'echo "Scheduled task" >> /tmp/cronlog.txt',
         ]
 
@@ -124,7 +126,7 @@ class CreateCronJobTask(BaseTask):
                 entry = entry.strip()
                 if not entry or entry.startswith('#'):
                     continue
-                if self.command in entry:
+                if len(entry.split(None, 5)) == 6 and entry.split(None, 5)[5] == self.command:
                     if _cron_schedule_matches(self.schedule, entry):
                         found = True
                         checks.append(ValidationCheck(
@@ -195,7 +197,7 @@ class CreateSystemCronTask(BaseTask):
         """Generate system cron task."""
         self.job_name = params.get('job_name', f'custom-job-{random.randint(1,99)}')
         self.user = params.get('user', 'root')
-        self.command = params.get('command', '/usr/local/bin/maintenance.sh')
+        self.command = params.get('command', '/usr/bin/true')
 
         schedules = [
             ('0 3 * * *', 'daily at 3:00 AM'),
@@ -227,88 +229,28 @@ class CreateSystemCronTask(BaseTask):
         return self
 
     def validate(self):
-        """Validate system cron job."""
+        from validators.file_validators import validate_file_permissions, validate_file_ownership
         checks = []
-        total_points = 0
-
-        import os
-
         cron_file = f'/etc/cron.d/{self.job_name}'
-
-        # Check 1: File exists (4 points)
-        if os.path.exists(cron_file):
-            checks.append(ValidationCheck(
-                name="file_exists",
-                passed=True,
-                points=4,
-                message=f"Cron file exists at {cron_file}"
-            ))
-            total_points += 4
-
-            # Check 2: Contains command (4 points)
-            if validate_file_contains(cron_file, self.command):
-                checks.append(ValidationCheck(
-                    name="command_present",
-                    passed=True,
-                    points=4,
-                    message=f"Command found in cron file"
-                ))
-                total_points += 4
-            else:
-                checks.append(ValidationCheck(
-                    name="command_present",
-                    passed=False,
-                    points=0,
-                    max_points=4,
-                    message=f"Command not found in {cron_file}"
-                ))
-
-            # Check 3: Contains user (2 points)
-            if validate_file_contains(cron_file, self.user):
-                checks.append(ValidationCheck(
-                    name="user_specified",
-                    passed=True,
-                    points=2,
-                    message=f"User '{self.user}' specified in cron file"
-                ))
-                total_points += 2
-            else:
-                checks.append(ValidationCheck(
-                    name="user_specified",
-                    passed=False,
-                    points=0,
-                    max_points=2,
-                    message=f"User not found in {cron_file}"
-                ))
-
-            # Check 4: Contains schedule (2 points)
-            if validate_file_contains(cron_file, self.schedule):
-                checks.append(ValidationCheck(
-                    name="schedule_correct",
-                    passed=True,
-                    points=2,
-                    message=f"Schedule configured correctly"
-                ))
-                total_points += 2
-            else:
-                checks.append(ValidationCheck(
-                    name="schedule_correct",
-                    passed=False,
-                    points=0,
-                    max_points=2,
-                    message=f"Schedule not found in {cron_file}"
-                ))
-        else:
-            checks.append(ValidationCheck(
-                name="file_exists",
-                passed=False,
-                points=0,
-                max_points=4,
-                message=f"Cron file {cron_file} not found"
-            ))
-
-        passed = total_points >= (self.points * 0.7)
-        return ValidationResult(self.id, passed, total_points, self.points, checks)
+        content = execute_safe(["cat", cron_file])
+        found = False
+        if content.success:
+            for line in content.stdout.splitlines():
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                fields = line.split(None, 6)
+                if (len(fields) == 7 and fields[5] == self.user and fields[6] == self.command
+                        and _cron_schedule_matches(self.schedule, line)):
+                    found = True
+                    break
+        file_ok = content.success and validate_file_permissions(cron_file, "644") and validate_file_ownership(cron_file, "root")
+        checks.append(ValidationCheck("cron_file", file_ok, 4 if file_ok else 0,
+                                      "Cron file readable, root-owned and mode 644" if file_ok else "Check cron file ownership and permissions", max_points=4))
+        checks.append(ValidationCheck("cron_entry", found, 8 if found else 0,
+                                      "Exact active schedule, user and command" if found else "Required active cron line not found", max_points=8))
+        score = sum(check.points for check in checks)
+        return ValidationResult(self.id, all(check.passed for check in checks), score, self.points, checks)
 
 
 @TaskRegistry.register("scheduling")
@@ -456,7 +398,7 @@ class ListCronJobsTask(BaseTask):
         total_points = 0
 
         # Check: Output file exists
-        if os.path.exists(self.output_file):
+        if target_fs.exists(self.output_file):
             checks.append(ValidationCheck(
                 name="output_exists",
                 passed=True,
@@ -502,12 +444,12 @@ class CronExpressionTask(BaseTask):
 
     def generate(self, **params):
         expressions = [
-            ('*/5 * * * *', 'every 5 minutes', '/usr/local/bin/check_health.sh'),
-            ('0 2 * * *', 'every day at 2:00 AM', '/usr/local/bin/backup.sh'),
-            ('0 0 * * 0', 'every Sunday at midnight', '/usr/local/bin/weekly_report.sh'),
-            ('30 8 1 * *', 'at 8:30 AM on the 1st of every month', '/usr/local/bin/monthly_audit.sh'),
-            ('0 */4 * * *', 'every 4 hours', '/usr/local/bin/sync_data.sh'),
-            ('0 9 * * 1-5', 'at 9:00 AM on weekdays', '/usr/local/bin/workday_task.sh'),
+            ('*/5 * * * *', 'every 5 minutes', '/usr/bin/true'),
+            ('0 2 * * *', 'every day at 2:00 AM', '/usr/bin/true'),
+            ('0 0 * * 0', 'every Sunday at midnight', '/usr/bin/true'),
+            ('30 8 1 * *', 'at 8:30 AM on the 1st of every month', '/usr/bin/true'),
+            ('0 */4 * * *', 'every 4 hours', '/usr/bin/true'),
+            ('0 9 * * 1-5', 'at 9:00 AM on weekdays', '/usr/bin/true'),
         ]
         self.cron_expression, self.description_text, self.command = random.choice(expressions)
         self.username = params.get('user', 'root')
@@ -535,7 +477,7 @@ class CronExpressionTask(BaseTask):
                 line = line.strip()
                 if not line or line.startswith('#'):
                     continue
-                if self.command in line:
+                if len(line.split(None, 5)) == 6 and line.split(None, 5)[5] == self.command:
                     if _cron_schedule_matches(self.cron_expression, line):
                         checks.append(ValidationCheck("cron_exact", True, 12, "Correct cron expression"))
                         total_points = 12

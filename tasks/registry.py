@@ -356,7 +356,11 @@ class TaskRegistry:
 
         try:
             task = task_class()
-            task.generate()
+            from core.execution_target import target_for_task, use_execution_target
+            target, vm_id = target_for_task(task)
+            task.set_execution_target(target, vm_id=vm_id)
+            with use_execution_target(target):
+                task.generate()
             return task
         except Exception as exc:
             logger.error(

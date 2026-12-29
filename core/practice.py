@@ -192,14 +192,15 @@ class PracticeSession:
         fmt.clear_screen()
         fmt.print_header("PRACTICE MODE - Select Category")
 
-        categories = TaskRegistry.get_all_categories()
+        categories = TaskRegistry.categories_in_scope()
 
         if not categories:
             print(fmt.error("No task categories available"))
             return None
 
         for i, cat in enumerate(sorted(categories), 1):
-            count = TaskRegistry.get_task_count(cat)
+            count = sum(TaskRegistry.in_scope(c) and TaskRegistry._mode_allows(c, "practice")
+                        for c in TaskRegistry.get_tasks_by_category(cat))
             domain = settings.CATEGORY_TO_DOMAIN.get(cat, "?")
             label = f"{fmt.format_category_name(cat)} [D{domain}]"
             fmt.print_menu_option(i, label, f"{count} tasks")

@@ -199,7 +199,7 @@ SAFE_VALIDATION_COMMANDS = {
     'pvs', 'vgs', 'lvs', 'pvdisplay', 'vgdisplay', 'lvdisplay',
 
     # File/directory operations (read-only)
-    'ls', 'stat', 'getfacl', 'cat', 'head', 'tail', 'find',
+    'ls', 'stat', 'getfacl', 'cat', 'head', 'tail', 'find', 'mountpoint',
 
     # Network info
     'ip', 'nmcli', 'hostnamectl', 'hostname', 'ss', 'ping',
@@ -216,6 +216,7 @@ SAFE_VALIDATION_COMMANDS = {
 
     # SSH config test (read-only, -t only — see _validate_specific_commands)
     'sshd', 'ssh-keygen', 'cmp', 'diff',
+    'tar', 'restorecon', 'curl', 'uname', 'lsinitrd', 'tuned-adm',
 
     # sudo privilege listing / sudoers syntax check (read-only — see
     # _validate_specific_commands: sudo requires -l, visudo requires -c)

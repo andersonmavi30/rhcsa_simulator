@@ -4,6 +4,8 @@ Covers modes, contexts, booleans, ports, troubleshooting, AVC analysis,
 user mappings, service diagnostics, and filesystem relabeling.
 """
 
+from core import target_fs
+
 import os
 import random
 import logging
@@ -594,10 +596,10 @@ class TroubleshootSELinuxDenialTask(BaseTask):
     def inject_fault(self):
         from core.execution_target import run_compat as _target_run
         if self.fix_type == 'fcontext' and self.directory:
-            os.makedirs(self.directory, exist_ok=True)
+            target_fs.makedirs(self.directory, exist_ok=True)
             test_file = os.path.join(self.directory, 'index.html')
-            if not os.path.exists(test_file):
-                with open(test_file, 'w') as f:
+            if not target_fs.exists(test_file):
+                with target_fs.open_text(test_file, 'w') as f:
                     f.write('<html><body>Test</body></html>\n')
             _target_run(['chcon', '-Rt', 'tmp_t', self.directory], capture_output=True)
             from tasks.troubleshooting import save_fault_state, _seed_avc_denial
@@ -651,9 +653,9 @@ class TroubleshootSELinuxDenialTask(BaseTask):
             return True, f"Restored {name}={original}"
 
         directory = info.get('directory', self.directory)
-        if directory and os.path.exists(directory):
+        if directory and target_fs.exists(directory):
             _target_run(['restorecon', '-Rv', directory], capture_output=True)
-            shutil.rmtree(directory, ignore_errors=True)
+            target_fs.rmtree(directory, ignore_errors=True)
         clear_fault_state(self.id)
         return True, f"Removed {directory}"
 

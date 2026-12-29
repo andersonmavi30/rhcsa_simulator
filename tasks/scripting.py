@@ -2,6 +2,8 @@
 Shell scripting tasks for RHCSA exam.
 """
 
+from core import target_fs
+
 import random
 import os
 import logging
@@ -98,7 +100,7 @@ class CreateBasicScriptTask(BaseTask):
 
         # Check 2: Script has shebang (2 points)
         try:
-            with open(self.script_path, 'r') as f:
+            with target_fs.open_text(self.script_path, 'r') as f:
                 first_line = f.readline().strip()
                 if first_line.startswith('#!/bin/bash') or first_line.startswith('#!/usr/bin/bash'):
                     checks.append(ValidationCheck(
@@ -134,7 +136,7 @@ class CreateBasicScriptTask(BaseTask):
             ))
 
         # Check 3: Script is executable (2 points)
-        if os.access(self.script_path, os.X_OK):
+        if target_fs.access(self.script_path, os.X_OK):
             checks.append(ValidationCheck(
                 name="is_executable",
                 passed=True,
@@ -256,7 +258,7 @@ class ScriptWithArgumentsTask(BaseTask):
 
         # Check 2: Script uses arguments (4 points)
         try:
-            with open(self.script_path, 'r') as f:
+            with target_fs.open_text(self.script_path, 'r') as f:
                 content = f.read()
                 if '$1' in content or '$@' in content or '${1}' in content:
                     checks.append(ValidationCheck(
@@ -285,7 +287,7 @@ class ScriptWithArgumentsTask(BaseTask):
 
         # Check 3: Script checks for missing arguments (2 points)
         try:
-            with open(self.script_path, 'r') as f:
+            with target_fs.open_text(self.script_path, 'r') as f:
                 content = f.read()
                 if '$#' in content or '-z "$1"' in content or '-z "${1}"' in content or '[ $# ' in content:
                     checks.append(ValidationCheck(
@@ -307,7 +309,7 @@ class ScriptWithArgumentsTask(BaseTask):
             pass
 
         # Check 4: Script is executable and valid (2 points)
-        if os.access(self.script_path, os.X_OK):
+        if target_fs.access(self.script_path, os.X_OK):
             result = execute_safe(['bash', '-n', self.script_path])
             if result.success:
                 checks.append(ValidationCheck(
@@ -414,7 +416,7 @@ class ScriptWithConditionalsTask(BaseTask):
 
         # Check 2: Script has conditionals (5 points)
         try:
-            with open(self.script_path, 'r') as f:
+            with target_fs.open_text(self.script_path, 'r') as f:
                 content = f.read()
                 has_if = 'if ' in content or 'if[' in content
                 has_then = 'then' in content
@@ -455,7 +457,7 @@ class ScriptWithConditionalsTask(BaseTask):
 
         # Check 3: Script has else or elif (3 points)
         try:
-            with open(self.script_path, 'r') as f:
+            with target_fs.open_text(self.script_path, 'r') as f:
                 content = f.read()
                 if 'else' in content or 'elif' in content:
                     checks.append(ValidationCheck(
@@ -477,7 +479,7 @@ class ScriptWithConditionalsTask(BaseTask):
             pass
 
         # Check 4: Valid syntax and executable (2 points)
-        if os.access(self.script_path, os.X_OK):
+        if target_fs.access(self.script_path, os.X_OK):
             result = execute_safe(['bash', '-n', self.script_path])
             if result.success:
                 checks.append(ValidationCheck(
@@ -583,7 +585,7 @@ class ScriptWithLoopsTask(BaseTask):
 
         # Check 2: Script has loop structure (6 points)
         try:
-            with open(self.script_path, 'r') as f:
+            with target_fs.open_text(self.script_path, 'r') as f:
                 content = f.read()
                 has_for = 'for ' in content and 'do' in content and 'done' in content
                 has_while = 'while ' in content and 'do' in content and 'done' in content
@@ -625,7 +627,7 @@ class ScriptWithLoopsTask(BaseTask):
 
         # Check 3: Loop uses iteration variable (2 points)
         try:
-            with open(self.script_path, 'r') as f:
+            with target_fs.open_text(self.script_path, 'r') as f:
                 content = f.read()
                 # Look for variable usage inside loop
                 if '$' in content:
@@ -648,7 +650,7 @@ class ScriptWithLoopsTask(BaseTask):
             pass
 
         # Check 4: Valid syntax and executable (2 points)
-        if os.access(self.script_path, os.X_OK):
+        if target_fs.access(self.script_path, os.X_OK):
             result = execute_safe(['bash', '-n', self.script_path])
             if result.success:
                 checks.append(ValidationCheck(
@@ -748,7 +750,7 @@ class ScriptExitCodesTask(BaseTask):
 
         # Check 2: Script uses exit command (4 points)
         try:
-            with open(self.script_path, 'r') as f:
+            with target_fs.open_text(self.script_path, 'r') as f:
                 content = f.read()
                 exit_count = content.count('exit ')
                 if exit_count >= 2:
@@ -786,7 +788,7 @@ class ScriptExitCodesTask(BaseTask):
 
         # Check 3: Script checks conditions (2 points)
         try:
-            with open(self.script_path, 'r') as f:
+            with target_fs.open_text(self.script_path, 'r') as f:
                 content = f.read()
                 has_file_test = '-e' in content or '-f' in content or '-r' in content
                 if has_file_test:
@@ -809,7 +811,7 @@ class ScriptExitCodesTask(BaseTask):
             pass
 
         # Check 4: Valid syntax and executable (2 points)
-        if os.access(self.script_path, os.X_OK):
+        if target_fs.access(self.script_path, os.X_OK):
             result = execute_safe(['bash', '-n', self.script_path])
             if result.success:
                 checks.append(ValidationCheck(
@@ -914,7 +916,7 @@ class ScriptCommandSubstitutionTask(BaseTask):
 
         # Check 2: Script uses command substitution (4 points)
         try:
-            with open(self.script_path, 'r') as f:
+            with target_fs.open_text(self.script_path, 'r') as f:
                 content = f.read()
                 has_modern = '$(' in content and ')' in content
                 has_legacy = '`' in content
@@ -954,7 +956,7 @@ class ScriptCommandSubstitutionTask(BaseTask):
 
         # Check 3: Stores in variable (2 points)
         try:
-            with open(self.script_path, 'r') as f:
+            with target_fs.open_text(self.script_path, 'r') as f:
                 content = f.read()
                 # Look for VAR=$( or VAR=`
                 import re
@@ -978,7 +980,7 @@ class ScriptCommandSubstitutionTask(BaseTask):
             pass
 
         # Check 4: Valid syntax and executable (2 points)
-        if os.access(self.script_path, os.X_OK):
+        if target_fs.access(self.script_path, os.X_OK):
             result = execute_safe(['bash', '-n', self.script_path])
             if result.success:
                 checks.append(ValidationCheck(

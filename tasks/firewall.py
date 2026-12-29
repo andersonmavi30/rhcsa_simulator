@@ -34,7 +34,7 @@ _FIREWALL_PORTS = [
     ('1514', 'udp'),
 ]
 
-_DEFAULT_ZONE_CHOICES = ['internal', 'dmz', 'trusted', 'work', 'home']
+_DEFAULT_ZONE_CHOICES = ['internal', 'work', 'home', 'public']
 
 _RICH_RULE_TEMPLATES = [
     {
@@ -125,7 +125,7 @@ class EnableFirewallTask(BaseTask):
         from tasks.troubleshooting import _restore_service, clear_fault_state
         msgs = []
         _restore_service(self._fault_info or {'service': 'firewalld'}, msgs)
-        clear_fault_state()
+        clear_fault_state(self.id)
         return True, '; '.join(msgs)
 
     def generate(self, **params):
@@ -156,7 +156,7 @@ class EnableFirewallTask(BaseTask):
         from core.execution_target import run_compat as _target_run
         _target_run(['systemctl', 'enable', '--now', 'firewalld'], capture_output=True)
         from tasks.troubleshooting import clear_fault_state
-        clear_fault_state()
+        clear_fault_state(self.id)
         return True, "Re-enabled and started firewalld"
 
     def validate(self):
@@ -462,7 +462,7 @@ class RemoveServiceFromFirewallTask(BaseTask):
             f'--query-service={self.service_name}',
         ])
         # query-service returns exit code 1 and "no" if not present
-        service_absent = (not result.success) or ('no' in result.stdout.lower())
+        service_absent = result.returncode == 1 and result.stdout.strip().lower() == 'no'
         if service_absent:
             checks.append(ValidationCheck(
                 name="service_removed_permanent",
@@ -486,7 +486,7 @@ class RemoveServiceFromFirewallTask(BaseTask):
             f'--zone={self.zone}',
             f'--query-service={self.service_name}',
         ])
-        service_absent_rt = (not result.success) or ('no' in result.stdout.lower())
+        service_absent_rt = result.returncode == 1 and result.stdout.strip().lower() == 'no'
         if service_absent_rt:
             checks.append(ValidationCheck(
                 name="service_removed_runtime",
@@ -536,6 +536,7 @@ class SetDefaultZoneTask(BaseTask):
         self.description = (
             f"Set the default firewall zone to '{self.zone}':\n"
             f"  - Change the default zone from the current setting to '{self.zone}'\n"
+            f"  - Keep SSH allowed in the destination zone before switching.\n"
             f"  - This change is automatically permanent\n"
             f"  - Verify the default zone was changed"
         )
@@ -767,7 +768,7 @@ class FirewallReloadTask(BaseTask):
         _target_run(['firewall-cmd', '--permanent', '--remove-service', svc], capture_output=True)
         _target_run(['firewall-cmd', '--remove-service', svc], capture_output=True)
         from tasks.troubleshooting import clear_fault_state
-        clear_fault_state()
+        clear_fault_state(self.id)
         return True, f"Removed {svc} from permanent and runtime firewall"
 
     def validate(self):

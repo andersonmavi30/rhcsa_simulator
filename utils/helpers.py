@@ -781,6 +781,11 @@ def get_swap_practice_device():
     import subprocess
     import os
 
+    from core import lab_machine
+    config = lab_machine.load_config() or {}
+    if config.get("host") and not config.get("adopted_from") and not device_allocation_active():
+        return None
+
     # During exam generation, draw a distinct device from the allocator so the
     # swap-partition task doesn't collide with other disk tasks.
     if device_allocation_active():

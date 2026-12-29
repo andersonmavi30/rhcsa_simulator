@@ -53,6 +53,11 @@ def required_packages(version=None):
 def _rpm_installed(pkg):
     """True/False if rpm can answer, None if rpm itself isn't available
     (e.g. a non-RPM environment such as a CI container)."""
+    from core.execution_target import get_active_target
+    target = get_active_target()
+    if target is not None and target.is_remote:
+        result = target.run(['rpm', '-q', pkg], timeout=20)
+        return True if result.returncode == 0 else False if result.returncode == 1 else None
     try:
         r = subprocess.run(['rpm', '-q', pkg], capture_output=True, text=True, timeout=10)
         return r.returncode == 0
@@ -85,6 +90,11 @@ def install_packages(packages):
     after the user has explicitly consented — never call this unprompted."""
     if not packages:
         return True, ""
+    from core.execution_target import get_active_target
+    target = get_active_target()
+    if target is not None and target.is_remote:
+        result = target.run(['dnf', 'install', '-y', *sorted(set(packages))], timeout=600)
+        return result.success, result.stdout + result.stderr
     try:
         r = subprocess.run(['dnf', 'install', '-y', *sorted(set(packages))],
                            capture_output=True, text=True, timeout=600)
@@ -101,11 +111,24 @@ def offer_task_packages(tasks):
     without consent. Returns the list of packages still missing afterwards so
     fault injectors can fall back (reduced scenario / fabricated evidence).
     """
-    needed = set()
-    for t in tasks or []:
-        needed.update(getattr(t, 'required_packages', []) or [])
-    if not needed:
-        return []
+    from core.execution_target import target_for_task, use_execution_target
+    groups = {}
+    for task in tasks or []:
+        needed = getattr(task, 'required_packages', []) or []
+        if not needed:
+            continue
+        target, vm_id = target_for_task(task)
+        key = (vm_id, target.host, target.user)
+        group = groups.setdefault(key, (target, set()))
+        group[1].update(needed)
+    remaining = set()
+    for (vm_id, host, _), (target, needed) in groups.items():
+        with use_execution_target(target):
+            remaining.update(_offer_packages(needed, f"{vm_id} {host or 'local'}"))
+    return sorted(remaining)
+
+
+def _offer_packages(needed, label):
     missing = filter_missing(needed)
     if not missing:
         return []
@@ -113,7 +136,7 @@ def offer_task_packages(tasks):
     from utils.helpers import confirm_action
     print(fmt.warning(
         f"\nSome tasks in this session use package(s) not installed on this "
-        f"system: {', '.join(missing)}"))
+        f"system ({label}): {', '.join(missing)}"))
     print(fmt.dim("  Without them those scenarios run in a reduced mode "
                   "(or are skipped). Installed packages stay installed."))
     if confirm_action(f"Install {', '.join(missing)} now?", default=True):

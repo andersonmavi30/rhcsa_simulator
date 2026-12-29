@@ -219,3 +219,22 @@ class TestCLIDispatch:
             )
             main()
             mock_quick.assert_called_once_with("all", gui_port=None, gui_bind='127.0.0.1')
+
+
+@pytest.mark.parametrize("version, included, excluded, total", [
+    (9, "containers", "systemd_timers", 191),
+    (10, "systemd_timers", "containers", 195),
+])
+def test_list_categories_respects_exam_version(version, included, excluded, total, capsys, initialized_registry):
+    from rhcsa_simulator import main
+    from config import settings
+    old = settings.get_exam_version()
+    try:
+        with patch("rhcsa_simulator.parse_args", return_value=_args(list_categories=True, exam_version=version)):
+            assert main() == 0
+        output = capsys.readouterr().out
+        assert f"({total} tasks total)" in output
+        assert f"    {included}:" in output
+        assert f"    {excluded}:" not in output
+    finally:
+        settings.set_exam_version(old)

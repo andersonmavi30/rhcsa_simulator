@@ -199,6 +199,7 @@ class ExecutionTarget:
     timeout: int = 120
     disk_identities: dict = field(default_factory=dict)
     reserved_disks: set = field(default_factory=set)
+    validation_error: Optional[str] = None
 
     @property
     def is_remote(self):
@@ -238,11 +239,13 @@ class ExecutionTarget:
 
             if returncode is None:
                 returncode = 255
+            if returncode in (124, 126, 127, 255):
+                self.validation_error = f"{self.name}: {command_list[0]} failed (exit {returncode})"
 
             return ExecutionResult(
                 returncode=returncode,
-                stdout=output if returncode == 0 else "",
-                stderr="" if returncode == 0 else output,
+                stdout=getattr(output, "stdout", output if returncode != 255 else ""),
+                stderr=getattr(output, "stderr", "" if returncode == 0 else output),
                 success=returncode == 0,
             )
 
@@ -353,8 +356,8 @@ class ExecutionTarget:
 
             return ExecutionResult(
                 returncode=returncode,
-                stdout=output if returncode == 0 else "",
-                stderr="" if returncode == 0 else output,
+                stdout=getattr(output, "stdout", output if returncode != 255 else ""),
+                stderr=getattr(output, "stderr", "" if returncode == 0 else output),
                 success=returncode == 0,
             )
 

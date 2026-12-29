@@ -2,6 +2,8 @@
 Process management tasks for RHCSA exam.
 """
 
+from core import target_fs
+
 import random
 import re
 import logging
@@ -34,7 +36,7 @@ class KillProcessTask(BaseTask):
 
     def generate(self, **params):
         """Generate process kill task."""
-        processes = ['httpd', 'nginx', 'sleep', 'dd']
+        processes = [f'rhcsa-k{random.randint(1000,9999)}']
         self.process_name = params.get('process', random.choice(processes))
         self.signal = params.get('signal', 'SIGTERM')
 
@@ -67,16 +69,23 @@ class KillProcessTask(BaseTask):
         """
         from core.execution_target import run_compat as _target_run, popen_detached as _target_popen
         import os, shutil, tempfile
-        src = shutil.which('sleep') or '/usr/bin/sleep'
-        d = tempfile.mkdtemp(prefix='rhcsa_proc_')
+        src = target_fs.which('sleep') or '/usr/bin/sleep'
+        d = target_fs.mkdtemp(prefix='rhcsa_proc_')
         fake = os.path.join(d, self.process_name)
+        from tasks.troubleshooting import save_fault_state
+        save_fault_state(self.id, {'process': self.process_name, 'dir': d})
         try:
-            shutil.copy(src, fake)
-            os.chmod(fake, 0o755)
+            target_fs.copy(src, fake)
+            target_fs.chmod(fake, 0o755)
             for _ in range(2):
-                _target_popen([fake, '600'])
+                process = _target_popen([fake, '600'])
+                if hasattr(process, "success") and not process.success:
+                    raise RuntimeError("Could not start practice process")
+            observed = _target_run(['pgrep', '-x', self.process_name])
+            if not observed.success or len(observed.stdout.splitlines()) < 2:
+                raise RuntimeError("Practice processes not detected")
         except Exception as e:
-            shutil.rmtree(d, ignore_errors=True)
+            target_fs.rmtree(d, ignore_errors=True)
             return False, f"Could not start '{self.process_name}': {e}"
         self._fake_dir = d
         from tasks.troubleshooting import save_fault_state
@@ -93,7 +102,7 @@ class KillProcessTask(BaseTask):
         d = info.get('dir', self._fake_dir)
         _target_run(['pkill', '-x', name], capture_output=True)
         if d:
-            shutil.rmtree(d, ignore_errors=True)
+            target_fs.rmtree(d, ignore_errors=True)
         clear_fault_state(self.id)
         return True, f"Killed '{name}' processes and cleaned up"
 
@@ -105,7 +114,7 @@ class KillProcessTask(BaseTask):
         # Check: Process is not running
         result = execute_safe(['pgrep', '-x', self.process_name])
 
-        if not result.success or not result.stdout.strip():
+        if self._fake_dir and result.returncode == 1 and not result.stdout.strip():
             checks.append(ValidationCheck(
                 name="process_killed",
                 passed=True,
@@ -120,7 +129,7 @@ class KillProcessTask(BaseTask):
                 passed=False,
                 points=0,
                 max_points=8,
-                message=f"Process '{self.process_name}' still running (PIDs: {', '.join(pids)})"
+                message=f"Process termination not verified (PIDs: {', '.join(pids)})"
             ))
 
         passed = total_points >= (self.points * 0.8)
@@ -348,6 +357,7 @@ class FindProcessByUserTask(BaseTask):
         self.username = None
         self.action = None
         self._created_user = False
+        self._process_fixture_ready = False
         self.output_file = None
 
     def generate(self, **params):
@@ -356,7 +366,7 @@ class FindProcessByUserTask(BaseTask):
         # is the httpd runtime user: if httpd is running (several fault tasks
         # start it), its workers are owned by apache and the master respawns any
         # the candidate kills, making the kill action impossible to complete.
-        self.username = params.get('username', 'pracproc')
+        self.username = params.get('username', f'rhcsa-p{random.randint(10000,99999)}')
         actions = ['list', 'count', 'kill']
         self.action = params.get('action', random.choice(actions))
 
@@ -410,17 +420,24 @@ class FindProcessByUserTask(BaseTask):
         # Provision for every action: list/count need processes to see, kill needs
         # processes to kill. Only delete the user later if we actually create it
         # here (apache may pre-exist as a real httpd account — never remove that).
-        existed = _target_run(['id', self.username], capture_output=True).returncode == 0
-        self._created_user = not existed
-        if not existed:
-            _target_run(['useradd', '-r', '-s', '/sbin/nologin', '-M', self.username],
-                    capture_output=True)
-        # Start several background sleep processes as that user
-        for _ in range(3):
-            _target_popen(['runuser', '-u', self.username, '--', 'sleep', '600'])
         from tasks.troubleshooting import save_fault_state
-        save_fault_state(self.id, {'username': self.username,
-                                   'created_user': self._created_user})
+        observed = _target_run(['id', self.username], capture_output=True)
+        if observed.returncode != 1 or not self.username.startswith('rhcsa-p'):
+            return False, "Practice account must be a new simulator-owned account"
+        save_fault_state(self.id, {'username': self.username, 'created_user': True})
+        created = _target_run(['useradd', '-r', '-s', '/sbin/nologin', '-M', self.username],
+                              capture_output=True)
+        if not created.success:
+            return False, "Could not create practice process account"
+        self._created_user = True
+        for _ in range(3):
+            proc = _target_popen(['runuser', '-u', self.username, '--', 'sleep', '600'])
+            if hasattr(proc, 'success') and not proc.success:
+                return False, "Could not start practice processes"
+        found = _target_run(['pgrep', '-u', self.username])
+        if not found.success or len(found.stdout.splitlines()) < 3:
+            return False, "Practice processes could not be verified"
+        self._process_fixture_ready = True
         return True, f"Started 3 background processes as '{self.username}'"
 
     def restore_fault(self):
@@ -430,6 +447,8 @@ class FindProcessByUserTask(BaseTask):
         state = load_fault_state(self.id)
         info = state.get('restore_info', {}) if state else {}
         created = info.get('created_user', getattr(self, '_created_user', False))
+        if not created or not self.username.startswith('rhcsa-p'):
+            return False, 'No simulator-owned process account to restore'
         _target_run(['pkill', '-u', self.username], capture_output=True)
         msg = f"Killed remaining '{self.username}' processes"
         if created:
@@ -448,7 +467,7 @@ class FindProcessByUserTask(BaseTask):
         if self.action == 'kill':
             result = execute_safe(['pgrep', '-u', self.username])
 
-            if not result.success or not result.stdout.strip():
+            if self._process_fixture_ready and result.returncode == 1 and not result.stdout.strip():
                 checks.append(ValidationCheck(
                     name="user_processes_killed",
                     passed=True,
@@ -476,7 +495,7 @@ class FindProcessByUserTask(BaseTask):
                 total_points += 5
 
                 try:
-                    with open(self.output_file, 'r') as f:
+                    with target_fs.open_text(self.output_file, 'r') as f:
                         content = f.read().strip()
                     if content:
                         checks.append(ValidationCheck(
@@ -527,10 +546,10 @@ class FindProcessByUserTask(BaseTask):
                 )
 
                 try:
-                    with open(self.output_file, 'r') as f:
+                    with target_fs.open_text(self.output_file, 'r') as f:
                         content = f.read().strip()
                     match = re.search(r'\d+', content)
-                    if match and int(match.group()) == actual_count:
+                    if self._process_fixture_ready and pgrep_result.returncode in (0, 1) and re.fullmatch(r"\d+", content) and int(content) == actual_count:
                         checks.append(ValidationCheck(
                             name="correct_count",
                             passed=True,
@@ -620,7 +639,7 @@ class BackgroundProcessTask(BaseTask):
 
             # Check 2: PID is valid and process running (5 points)
             try:
-                with open(self.output_file, 'r') as f:
+                with target_fs.open_text(self.output_file, 'r') as f:
                     pid = f.read().strip()
                     if pid.isdigit():
                         result = execute_safe(['ps', '-p', pid])
@@ -725,7 +744,7 @@ class FindResourceHogTask(BaseTask):
             total_points += 4
 
             try:
-                with open(self.output_file, 'r') as f:
+                with target_fs.open_text(self.output_file, 'r') as f:
                     content = f.read()
                     lines = content.strip().split('\n')
                     if len(lines) >= 5:  # At least header + some processes
@@ -951,7 +970,7 @@ class ListTuningProfilesTask(BaseTask):
 
         if validate_file_exists(self.output_file):
             try:
-                with open(self.output_file) as f:
+                with target_fs.open_text(self.output_file) as f:
                     content = f.read()
                 if 'balanced' in content or 'throughput' in content or 'virtual' in content:
                     checks.append(ValidationCheck("profiles_listed", True, 4, "Output file contains tuning profiles"))

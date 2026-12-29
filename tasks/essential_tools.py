@@ -2,6 +2,8 @@
 Essential tools tasks for RHCSA exam (find, grep, tar, I/O redirection).
 """
 
+from core import target_fs
+
 import random
 import logging
 from tasks.base import BaseTask
@@ -93,7 +95,7 @@ class FindFilesTask(BaseTask):
 
             # Check if file has content
             try:
-                with open(self.output_file, 'r') as f:
+                with target_fs.open_text(self.output_file, 'r') as f:
                     content = f.read()
                     if content.strip():
                         checks.append(ValidationCheck(
@@ -347,6 +349,26 @@ class CreateArchiveTask(BaseTask):
 class ExtractArchiveTask(BaseTask):
     """Extract a tar archive to a specific location."""
 
+    has_setup = True
+
+    def setup_environment(self):
+        from tasks.troubleshooting import save_fault_state
+        if not self._owned_archive:
+            if not target_fs.isfile(self.archive_path):
+                raise RuntimeError("Supplied source archive does not exist on the assigned VM")
+            return False, "Using provided archive without changing it"
+        if any(target_fs.lexists(p) for p in (self.archive_path, self.extract_path, self.source_dir)):
+            raise RuntimeError("Practice archive path already exists; refusing to overwrite it")
+        save_fault_state(self.id, {"restore_type": "owned_archive", "archive": self.archive_path,
+                                  "destination": self.extract_path, "source": self.source_dir})
+        target_fs.makedirs(self.source_dir)
+        for name, value in self.expected_files.items():
+            target_fs.write_text(f"{self.source_dir}/{name}", value)
+        result = self.execute_command(["tar", "-czf", self.archive_path, "-C", self.source_dir, "."])
+        if not result.success:
+            raise RuntimeError("Could not prepare practice archive")
+        return True, "Prepared a real source archive on the assigned machine"
+
     def __init__(self):
         super().__init__(
             id="tools_extract_001",
@@ -360,9 +382,13 @@ class ExtractArchiveTask(BaseTask):
 
     def generate(self, **params):
         """Generate archive extraction task."""
-        self.archive_path = params.get('archive', '/tmp/backup.tar.gz')
-        self.extract_path = params.get('extract_to', '/tmp/extracted')
+        token = random.randint(100000, 999999)
+        self._owned_archive = 'archive' not in params and 'extract_to' not in params
+        self.archive_path = params.get('archive', f'/tmp/rhcsa-archive-{token}.tar.gz')
+        self.extract_path = params.get('extract_to', f'/tmp/rhcsa-extract-{token}')
+        self.source_dir = f'/tmp/rhcsa-source-{token}'
         self.expected_file = params.get('expected_file', 'README')
+        self.expected_files = {'README': 'RHCSA archive practice\n', 'notes.txt': f'Exercise {token}\n'}
 
         self.description = (
             f"Extract an archive:\n"
@@ -390,7 +416,7 @@ class ExtractArchiveTask(BaseTask):
         import os
 
         # Check 1: Extract directory exists (3 points)
-        if os.path.exists(self.extract_path) and os.path.isdir(self.extract_path):
+        if target_fs.exists(self.extract_path) and target_fs.isdir(self.extract_path):
             checks.append(ValidationCheck(
                 name="extract_dir_exists",
                 passed=True,
@@ -401,8 +427,17 @@ class ExtractArchiveTask(BaseTask):
 
             # Check 2: Directory has content (5 points)
             try:
-                contents = os.listdir(self.extract_path)
-                if contents:
+                contents = target_fs.listdir(self.extract_path)
+                if self._owned_archive:
+                    matches = set(contents) == set(self.expected_files) and all(
+                        target_fs.isfile(f"{self.extract_path}/{name}")
+                        and not target_fs.islink(f"{self.extract_path}/{name}")
+                        and target_fs.read_text(f"{self.extract_path}/{name}") == value
+                        for name, value in self.expected_files.items())
+                else:
+                    matches = (validate_archive_contains(self.archive_path, self.expected_file)
+                               and target_fs.isfile(f"{self.extract_path}/{self.expected_file}"))
+                if matches:
                     checks.append(ValidationCheck(
                         name="files_extracted",
                         passed=True,
@@ -416,7 +451,7 @@ class ExtractArchiveTask(BaseTask):
                         passed=False,
                         points=0,
                         max_points=5,
-                        message=f"Extract directory is empty"
+                        message="Archive contents are missing or incorrect"
                     ))
             except Exception as e:
                 checks.append(ValidationCheck(
@@ -435,7 +470,7 @@ class ExtractArchiveTask(BaseTask):
                 message=f"Extract directory not found"
             ))
 
-        passed = total_points >= (self.points * 0.6)
+        passed = all(check.passed for check in checks) and total_points == self.points
         return ValidationResult(self.id, passed, total_points, self.points, checks)
 
 
@@ -522,7 +557,7 @@ class IORedirectionTask(BaseTask):
             total_points += 6
 
             try:
-                with open(self.output_file, 'r') as f:
+                with target_fs.open_text(self.output_file, 'r') as f:
                     content = f.read().strip()
                     if content:
                         checks.append(ValidationCheck(
@@ -645,8 +680,10 @@ class CreateHardLinkTask(BaseTask):
 
         # Check 3: Same inode (hard link verification) (4 points)
         try:
-            target_inode = os.stat(self.target_file).st_ino
-            link_inode = os.stat(self.link_path).st_ino
+            target_stat = target_fs.stat(self.target_file)
+            link_stat = target_fs.stat(self.link_path)
+            target_inode = (target_stat.st_dev, target_stat.st_ino)
+            link_inode = (link_stat.st_dev, link_stat.st_ino)
 
             if target_inode == link_inode:
                 checks.append(ValidationCheck(
@@ -658,7 +695,7 @@ class CreateHardLinkTask(BaseTask):
                 total_points += 4
             else:
                 # Check if it's a symbolic link instead
-                if os.path.islink(self.link_path):
+                if target_fs.islink(self.link_path):
                     checks.append(ValidationCheck(
                         name="same_inode",
                         passed=False,
@@ -741,7 +778,7 @@ class CreateSymbolicLinkTask(BaseTask):
         import os
 
         # Check 1: Target exists (1 point)
-        if os.path.exists(self.target):
+        if target_fs.exists(self.target):
             checks.append(ValidationCheck(
                 name="target_exists",
                 passed=True,
@@ -759,7 +796,7 @@ class CreateSymbolicLinkTask(BaseTask):
             ))
 
         # Check 2: Link exists and is a symlink (2 points)
-        if os.path.islink(self.link_path):
+        if target_fs.islink(self.link_path):
             checks.append(ValidationCheck(
                 name="is_symlink",
                 passed=True,
@@ -769,8 +806,8 @@ class CreateSymbolicLinkTask(BaseTask):
             total_points += 2
 
             # Check 3: Link points to correct target (3 points)
-            actual_target = os.readlink(self.link_path)
-            if actual_target == self.target or os.path.realpath(self.link_path) == os.path.realpath(self.target):
+            actual_target = target_fs.readlink(self.link_path)
+            if actual_target == self.target or target_fs.realpath(self.link_path) == target_fs.realpath(self.target):
                 checks.append(ValidationCheck(
                     name="correct_target",
                     passed=True,
@@ -786,7 +823,7 @@ class CreateSymbolicLinkTask(BaseTask):
                     max_points=3,
                     message=f"Link points to wrong target: {actual_target}"
                 ))
-        elif os.path.exists(self.link_path):
+        elif target_fs.exists(self.link_path):
             # File exists but is not a symlink
             checks.append(ValidationCheck(
                 name="is_symlink",
@@ -875,7 +912,7 @@ class FindByPermissionsTask(BaseTask):
 
             # Check if file has content (may be empty if no matching files, which is OK)
             try:
-                with open(self.output_file, 'r') as f:
+                with target_fs.open_text(self.output_file, 'r') as f:
                     content = f.read()
                     if content.strip():
                         checks.append(ValidationCheck(
@@ -961,7 +998,7 @@ class CopyPreserveTask(BaseTask):
         import os
 
         # Check 1: Destination exists (4 points)
-        if os.path.exists(self.destination):
+        if target_fs.exists(self.destination):
             checks.append(ValidationCheck(
                 name="destination_exists",
                 passed=True,
@@ -972,8 +1009,8 @@ class CopyPreserveTask(BaseTask):
 
             # Check 2: Has contents (4 points)
             try:
-                if os.path.isdir(self.destination):
-                    contents = os.listdir(self.destination)
+                if target_fs.isdir(self.destination):
+                    contents = target_fs.listdir(self.destination)
                     if contents:
                         checks.append(ValidationCheck(
                             name="has_contents",
@@ -1078,7 +1115,7 @@ class SortFileTask(BaseTask):
             total_points += 3
 
             try:
-                with open(self.output_file, 'r') as f:
+                with target_fs.open_text(self.output_file, 'r') as f:
                     lines = f.readlines()
                     if len(lines) > 1:
                         # Check if sorted
@@ -1184,7 +1221,7 @@ class CutFieldsTask(BaseTask):
             total_points += 4
 
             try:
-                with open(self.output_file, 'r') as f:
+                with target_fs.open_text(self.output_file, 'r') as f:
                     content = f.read().strip()
                     if content:
                         checks.append(ValidationCheck(
@@ -1277,7 +1314,7 @@ class DiffFilesTask(BaseTask):
         else:
             # Could be empty if files are identical
             import os
-            if os.path.exists(self.output_file):
+            if target_fs.exists(self.output_file):
                 checks.append(ValidationCheck(
                     name="output_exists",
                     passed=True,

@@ -151,7 +151,7 @@ class _ContainerTask(BaseTask):
         """
         if not self.image or not getattr(self, 'has_podman', False):
             checks.append(ValidationCheck(
-                name=name, passed=True, points=0, max_points=0,
+                name=name, passed=False, points=0, max_points=points,
                 message=f"SKIPPED (no usable container image): {message}"))
             return True
         return False
@@ -341,7 +341,7 @@ class RunNamedContainerTask(_ContainerTask):
 
         if self._skip_or_fail(checks, "container_running", 12,
                               f"cannot check for container '{self.container_name}'"):
-            return ValidationResult(self.id, True, 0, 0, checks)
+            return ValidationResult(self.id, False, 0, self.points, checks, error_message="Container environment unavailable")
 
         result = execute_safe(['podman', 'ps', '-a', '--format',
                                '{{.Names}}|{{.State}}|{{.Image}}'])
@@ -440,7 +440,7 @@ class ContainerPersistentStorageTask(_ContainerTask):
 
         if self._skip_or_fail(checks, "volume_mounted", 10,
                               "cannot inspect the container's mounts"):
-            return ValidationResult(self.id, total >= 5, total, 5, checks)
+            return ValidationResult(self.id, False, total, self.points, checks, error_message="Container environment unavailable")
 
         result = execute_safe(['podman', 'inspect', '--format',
                                '{{range .Mounts}}{{.Source}}:{{.Destination}} {{end}}',
@@ -470,17 +470,13 @@ class ContainerPersistentStorageTask(_ContainerTask):
                 name="selinux_label", passed=True, points=3,
                 message="Host directory carries container_file_t (:Z was used)"))
             total += 3
-        elif execute_safe(['getenforce']).stdout.strip().lower() != 'enforcing':
-            checks.append(ValidationCheck(
-                name="selinux_label", passed=True, points=0, max_points=0,
-                message="SKIPPED (SELinux not enforcing): container_file_t label"))
         else:
             checks.append(ValidationCheck(
                 name="selinux_label", passed=False, points=0, max_points=3,
                 message=("Host directory is not labelled container_file_t — "
                          "mount with :Z so the container can access it")))
 
-        return ValidationResult(self.id, total >= 11, total, self.points, checks)
+        return ValidationResult(self.id, all(check.passed for check in checks), total, self.points, checks)
 
 
 @TaskRegistry.register("containers")
@@ -652,7 +648,7 @@ class ContainerServicePortTask(_ContainerTask):
 
         if self._skip_or_fail(checks, "port_published", 15,
                               f"cannot check container '{self.container_name}'"):
-            return ValidationResult(self.id, True, 0, 0, checks)
+            return ValidationResult(self.id, False, 0, self.points, checks, error_message="Container environment unavailable")
 
         result = execute_safe(['podman', 'ps', '--format',
                                '{{.Names}}|{{.Ports}}'])
@@ -798,7 +794,7 @@ class ContainerLifecycleTask(_ContainerTask):
 
         if self._skip_or_fail(checks, "container_stopped", 8,
                               f"cannot check container '{self.container_name}'"):
-            return ValidationResult(self.id, True, 0, 0, checks)
+            return ValidationResult(self.id, False, 0, self.points, checks, error_message="Container environment unavailable")
 
         result = execute_safe(['podman', 'ps', '-a', '--format',
                                '{{.Names}}|{{.State}}'])

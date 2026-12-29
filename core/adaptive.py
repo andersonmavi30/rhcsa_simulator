@@ -157,7 +157,7 @@ class AdaptiveMode:
             valid = [
                 cat
                 for cat in cats
-                if cat in TaskRegistry.get_all_categories()
+                if cat in TaskRegistry.categories_in_scope()
             ]
 
             if valid:
@@ -171,14 +171,14 @@ class AdaptiveMode:
             valid = [
                 cat
                 for cat in cats
-                if cat in TaskRegistry.get_all_categories()
+                if cat in TaskRegistry.categories_in_scope()
             ]
 
             if valid:
                 return valid, "Weak areas (below 70% success)"
 
         # Priority 3: random selection from all categories.
-        all_categories = TaskRegistry.get_all_categories()
+        all_categories = TaskRegistry.categories_in_scope()
 
         if all_categories:
             import random
@@ -222,7 +222,7 @@ class AdaptiveMode:
         # Focus categories first, then everything else for overflow.
         overflow = [
             cat
-            for cat in TaskRegistry.get_all_categories()
+            for cat in TaskRegistry.categories_in_scope()
             if cat not in categories
         ]
         random.shuffle(overflow)

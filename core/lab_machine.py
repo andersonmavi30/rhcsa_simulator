@@ -116,6 +116,15 @@ def key_works(host=None, user=None, timeout=20):
 # Remote execution
 # --------------------------------------------------------------------------
 
+class RemoteOutput(str):
+    """Backward compatible combined output with the actual separate streams."""
+    def __new__(cls, stdout, stderr):
+        value = super().__new__(cls, (stdout or "") + (stderr or ""))
+        value.stdout = stdout or ""
+        value.stderr = stderr or ""
+        return value
+
+
 def run(script, host=None, user=None, timeout=120):
     """Run `script` on the lab machine over key-auth SSH (BatchMode — never
     prompts). Returns (returncode, combined_output); rc None on launch error.
@@ -132,7 +141,7 @@ def run(script, host=None, user=None, timeout=120):
     try:
         res = subprocess.run(cmd, input=script, text=True,
                              capture_output=True, timeout=timeout)
-        return res.returncode, (res.stdout or '') + (res.stderr or '')
+        return res.returncode, RemoteOutput(res.stdout, res.stderr)
     except FileNotFoundError:
         return None, "'ssh' not found on this machine."
     except subprocess.TimeoutExpired:

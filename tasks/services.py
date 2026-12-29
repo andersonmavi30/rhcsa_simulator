@@ -5,6 +5,8 @@ troubleshooting failed services, viewing dependencies, configuring
 restart policies, and managing processes.
 """
 
+from core import target_fs
+
 import random
 import logging
 from tasks.base import BaseTask
@@ -16,12 +18,19 @@ from validators.safe_executor import execute_safe
 logger = logging.getLogger(__name__)
 
 
+def _service_packages(name):
+    package = {"crond": "cronie", "named": "bind", "mariadb": "mariadb-server",
+               "sshd": "openssh-server"}.get(name, name)
+    return [package]
+
+
+
 # ---------------------------------------------------------------------------
 # Common service pools used across multiple tasks
 # ---------------------------------------------------------------------------
-_STARTABLE_SERVICES = ['httpd', 'nginx', 'sshd', 'chronyd', 'firewalld', 'rsyslog', 'crond']
-_STOPPABLE_SERVICES = ['postfix', 'bluetooth', 'cups', 'avahi-daemon', 'kdump']
-_MASKABLE_SERVICES = ['cups', 'bluetooth', 'postfix', 'avahi-daemon', 'rpcbind']
+_STARTABLE_SERVICES = ['httpd', 'nginx', 'rsyslog', 'crond', 'vsftpd']
+_STOPPABLE_SERVICES = ['httpd', 'nginx', 'vsftpd']
+_MASKABLE_SERVICES = ['httpd', 'nginx', 'vsftpd']
 _TROUBLESHOOT_SERVICES = ['httpd', 'nginx', 'mariadb', 'named', 'vsftpd']
 
 
@@ -54,6 +63,7 @@ class StartServiceTask(BaseTask):
 
     def generate(self, **params):
         self.service_name = params.get('service', random.choice(_STARTABLE_SERVICES))
+        self.required_packages = _service_packages(self.service_name)
 
         self.description = (
             f"Start the '{self.service_name}' service so it is currently running.\n"
@@ -123,6 +133,7 @@ class EnableServiceTask(BaseTask):
 
     def generate(self, **params):
         self.service_name = params.get('service', random.choice(_STARTABLE_SERVICES))
+        self.required_packages = _service_packages(self.service_name)
 
         self.description = (
             f"Enable the '{self.service_name}' service to start "
@@ -190,6 +201,7 @@ class StartAndEnableServiceTask(BaseTask):
 
     def generate(self, **params):
         self.service_name = params.get('service', random.choice(_STARTABLE_SERVICES))
+        self.required_packages = _service_packages(self.service_name)
 
         self.description = (
             f"Enable '{self.service_name}' to start now and persistently at every boot."
@@ -278,6 +290,7 @@ class StopAndDisableServiceTask(BaseTask):
 
     def generate(self, **params):
         self.service_name = params.get('service', random.choice(_STOPPABLE_SERVICES))
+        self.required_packages = _service_packages(self.service_name)
 
         self.description = (
             f"Configure the '{self.service_name}' service:\n"
@@ -299,8 +312,8 @@ class StopAndDisableServiceTask(BaseTask):
 
         # Check 1: service is inactive (4 points)
         result = execute_safe(['systemctl', 'is-active', self.service_name])
-        is_inactive = result.stdout.strip() in ('inactive', 'unknown', 'dead')
-        if is_inactive or (not result.success):
+        is_inactive = result.returncode in (0, 3) and result.stdout.strip() == 'inactive'
+        if is_inactive:
             checks.append(ValidationCheck(
                 name="service_inactive",
                 passed=True,
@@ -319,8 +332,8 @@ class StopAndDisableServiceTask(BaseTask):
 
         # Check 2: service is disabled (4 points)
         result = execute_safe(['systemctl', 'is-enabled', self.service_name])
-        is_disabled = result.stdout.strip() in ('disabled', 'masked', 'static', 'not-found')
-        if is_disabled or (not result.success):
+        is_disabled = result.returncode in (0, 1) and result.stdout.strip() == 'disabled'
+        if is_disabled:
             checks.append(ValidationCheck(
                 name="service_disabled",
                 passed=True,
@@ -365,6 +378,7 @@ class MaskServiceTask(BaseTask):
 
     def generate(self, **params):
         self.service_name = params.get('service', random.choice(_MASKABLE_SERVICES))
+        self.required_packages = _service_packages(self.service_name)
 
         self.description = (
             f"Mask the '{self.service_name}' service:\n"
@@ -388,7 +402,7 @@ class MaskServiceTask(BaseTask):
 
         # Check 1: service is masked (5 points)
         result = execute_safe(['systemctl', 'is-enabled', self.service_name])
-        if 'masked' in result.stdout.strip():
+        if result.stdout.strip() == 'masked':
             checks.append(ValidationCheck(
                 name="service_masked",
                 passed=True,
@@ -407,8 +421,8 @@ class MaskServiceTask(BaseTask):
 
         # Check 2: service is not running (3 points)
         result = execute_safe(['systemctl', 'is-active', self.service_name])
-        is_inactive = result.stdout.strip() in ('inactive', 'unknown', 'dead', 'failed')
-        if is_inactive or (not result.success):
+        is_inactive = result.returncode in (0, 3) and result.stdout.strip() == 'inactive'
+        if is_inactive:
             checks.append(ValidationCheck(
                 name="service_stopped",
                 passed=True,
@@ -454,6 +468,7 @@ class TroubleshootServiceTask(BaseTask):
 
     def generate(self, **params):
         self.service_name = params.get('service', random.choice(_TROUBLESHOOT_SERVICES))
+        self.required_packages = _service_packages(self.service_name)
 
         scenarios = [
             {
@@ -522,7 +537,7 @@ class TroubleshootServiceTask(BaseTask):
 
         # Check 2: service is not in failed state (5 points)
         result = execute_safe(['systemctl', 'is-failed', self.service_name])
-        if result.stdout.strip() != 'failed':
+        if result.returncode in (0, 1) and result.stdout.strip() in ('active', 'inactive'):
             checks.append(ValidationCheck(
                 name="service_not_failed",
                 passed=True,
@@ -589,7 +604,7 @@ class ListFailedServicesTask(BaseTask):
         total_points = 0
 
         # Check: output file exists and has content
-        if os.path.exists(self.output_file):
+        if target_fs.exists(self.output_file):
             checks.append(ValidationCheck(
                 name="output_file_exists",
                 passed=True,
@@ -599,7 +614,7 @@ class ListFailedServicesTask(BaseTask):
             total_points += 3
 
             try:
-                with open(self.output_file, 'r') as fh:
+                with target_fs.open_text(self.output_file, 'r') as fh:
                     content = fh.read()
                 if len(content.strip()) > 0:
                     checks.append(ValidationCheck(
@@ -662,6 +677,7 @@ class ViewServiceDependenciesTask(BaseTask):
 
     def generate(self, **params):
         self.service_name = params.get('service', random.choice(_STARTABLE_SERVICES))
+        self.required_packages = _service_packages(self.service_name)
         self.output_file = params.get(
             'output', f'/tmp/{self.service_name}-deps-{random.randint(100, 999)}.txt'
         )
@@ -687,7 +703,7 @@ class ViewServiceDependenciesTask(BaseTask):
         total_points = 0
 
         # Check 1: output file exists (4 points)
-        if os.path.exists(self.output_file):
+        if target_fs.exists(self.output_file):
             checks.append(ValidationCheck(
                 name="output_file_exists",
                 passed=True,
@@ -698,7 +714,7 @@ class ViewServiceDependenciesTask(BaseTask):
 
             # Check 2: file contains meaningful content (4 points)
             try:
-                with open(self.output_file, 'r') as fh:
+                with target_fs.open_text(self.output_file, 'r') as fh:
                     content = fh.read()
                 # A valid dependency listing will contain ".service" or ".target" or ".slice"
                 has_units = any(
@@ -768,6 +784,7 @@ class ConfigureServiceRestartTask(BaseTask):
 
     def generate(self, **params):
         self.service_name = params.get('service', random.choice(_STARTABLE_SERVICES))
+        self.required_packages = _service_packages(self.service_name)
         self.restart_policy = params.get('restart_policy', 'always')
         self.restart_sec = params.get('restart_sec', random.choice([5, 10, 15, 30]))
 
@@ -800,7 +817,7 @@ class ConfigureServiceRestartTask(BaseTask):
         override_file = os.path.join(override_dir, 'override.conf')
 
         # Check 1: override directory exists (3 points)
-        if os.path.isdir(override_dir):
+        if target_fs.isdir(override_dir):
             checks.append(ValidationCheck(
                 name="override_dir_exists",
                 passed=True,
@@ -820,12 +837,12 @@ class ConfigureServiceRestartTask(BaseTask):
         # Check 2: override.conf exists and contains Restart= (4 points)
         # Also accept any .conf file in the drop-in directory
         found_restart = False
-        if os.path.isdir(override_dir):
-            for conf_name in os.listdir(override_dir):
+        if target_fs.isdir(override_dir):
+            for conf_name in target_fs.listdir(override_dir):
                 if conf_name.endswith('.conf'):
                     conf_path = os.path.join(override_dir, conf_name)
                     try:
-                        with open(conf_path, 'r') as fh:
+                        with target_fs.open_text(conf_path, 'r') as fh:
                             content = fh.read()
                         if f'Restart={self.restart_policy}' in content:
                             found_restart = True
@@ -936,6 +953,7 @@ class ManageProcessesTask(BaseTask):
         }
 
         self.service_name = params.get('service', random.choice(list(service_process_map.keys())))
+        self.required_packages = _service_packages(self.service_name)
         self.process_name = service_process_map.get(self.service_name, self.service_name)
 
         self.description = (

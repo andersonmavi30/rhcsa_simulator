@@ -149,7 +149,7 @@ def setup_task(task, verbose=True):
             with use_execution_target(getattr(task, "execution_target", None)):
                 ok, msg = task.inject_fault()
             state['fault'] = ok
-            if getattr(task, 'disk_slots', 0) and not ok:
+            if not ok:
                 task._resource_error = msg
                 task.description = f'Task unavailable: {msg}'
                 task.hints = []
@@ -160,11 +160,10 @@ def setup_task(task, verbose=True):
                       else fmt.warning("  Scenario could not be set up (details in the log) — task is descriptive only."))
         except Exception as e:
             logger.warning("fault error: %s: %s", getattr(task, 'id', '?'), e)
-            if getattr(task, "disk_slots", 0):
-                task._resource_error = str(e)
-                task.description = f"Task unavailable: {e}"
-                task.hints = []
-                return dict(state, unavailable=True)
+            task._resource_error = str(e)
+            task.description = f"Task unavailable: {e}"
+            task.hints = []
+            return dict(state, unavailable=True)
             if verbose:
                 print(fmt.warning("  Scenario setup error (details in the log)."))
 
@@ -181,8 +180,12 @@ def setup_task(task, verbose=True):
                 print(fmt.dim("  Starting state prepared."))
         except Exception as e:
             logger.warning("setup error: %s: %s", getattr(task, 'id', '?'), e)
+            task._resource_error = str(e)
+            task.description = f"Task unavailable: {e}"
+            task.hints = []
             if verbose:
                 print(fmt.warning("  Starting-state setup error (details in the log)."))
+            return dict(state, unavailable=True)
 
     # Sanity check: with setup done and nothing done by the candidate yet, the
     # task must NOT already be passing. If it is, the fault/precondition no-op'd

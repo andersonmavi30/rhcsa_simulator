@@ -44,6 +44,7 @@ class FakeSystem:
 def no_httpd(monkeypatch, tmp_path):
     fake = FakeSystem(httpd_installed=False)
     monkeypatch.setattr(ts, '_run', lambda cmd, **kw: fake.run(cmd, **kw))
+    monkeypatch.setattr('tasks.env_setup._run', lambda cmd, **kw: fake.run(cmd, **kw))
     # State + audit files sandboxed
     monkeypatch.setattr(ts, 'FAULT_STATE_FILE', str(tmp_path / 'fault.json'))
     monkeypatch.setattr(ts, '_AUDIT_LOG', str(tmp_path / 'audit.log'))

@@ -149,6 +149,11 @@ class BaseTask(ABC):
 
     def resolve_target_resources(self):
         """Resolve target-specific resources such as practice disks."""
+        if self.category == "networking":
+            from tasks.networking import PRACTICE_INTERFACE, PRACTICE_CONNECTION, _ensure_practice_interface
+            if (getattr(self, "interface", None) == PRACTICE_INTERFACE
+                    or getattr(self, "connection_name", None) == PRACTICE_CONNECTION):
+                _ensure_practice_interface()
         if not self.execution_target.is_remote or not self.disk_slots:
             return self
         from core.execution_target import get_free_practice_disk

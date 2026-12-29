@@ -2,6 +2,8 @@
 File and directory validators including permissions, ACLs, and SELinux contexts.
 """
 
+from core import target_fs
+
 import os
 import stat
 import logging
@@ -25,7 +27,7 @@ def validate_file_exists(path, file_type=None):
     Returns:
         bool: True if exists and type matches
     """
-    p = Path(path)
+    p = target_fs.path(path)
 
     if not p.exists():
         return False
@@ -59,7 +61,7 @@ def get_file_type(path):
     Returns:
         str: File type or None
     """
-    p = Path(path)
+    p = target_fs.path(path)
     if not p.exists():
         return None
 
@@ -92,7 +94,7 @@ def get_file_permissions(path):
         str: Permissions in octal (e.g., '0644') or None
     """
     try:
-        st = os.stat(path)
+        st = target_fs.stat(path)
         # Get last 4 octal digits (includes special bits)
         perms = oct(stat.S_IMODE(st.st_mode))
         return perms
@@ -115,17 +117,10 @@ def validate_file_permissions(path, expected_perms):
     if actual is None:
         return False
 
-    # Normalize expected permissions
-    expected = expected_perms.lstrip('0o')
-    if not expected.startswith('0'):
-        expected = '0' + expected
-
-    # Normalize actual permissions
-    actual_normalized = actual.lstrip('0o')
-    if not actual_normalized.startswith('0'):
-        actual_normalized = '0' + actual_normalized
-
-    return actual_normalized.endswith(expected.lstrip('0'))
+    try:
+        return int(actual, 8) == int(str(expected_perms), 8)
+    except ValueError:
+        return False
 
 
 def get_file_owner(path):
@@ -443,7 +438,7 @@ def get_symlink_target(path):
         str: Target path or None
     """
     try:
-        p = Path(path)
+        p = target_fs.path(path)
         if p.is_symlink():
             return str(p.readlink())
     except (OSError, IOError):

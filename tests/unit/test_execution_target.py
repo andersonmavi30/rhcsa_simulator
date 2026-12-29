@@ -286,7 +286,15 @@ def test_env_setup_backup_and_remove_paths_route_remotely(
     from tasks import env_setup
 
     target = lab_target("10.10.30.17", name="vm2")
-    mock_lab_run.return_value = (0, "")
+    import json, shlex
+    def reply(script, **kwargs):
+        command = shlex.split(script)
+        if command[0] != "python3":
+            return 0, ""
+        op, args, _ = json.loads(command[3])
+        value = (args[0] == "/tmp/sample") if op == "lexists" else False if op == "isdir" else None
+        return 0, "RHCSA_FS:" + json.dumps({"ok": True, "value": value})
+    mock_lab_run.side_effect = reply
 
     with patch("tasks.env_setup._save") as mock_save, \
          use_execution_target(target):

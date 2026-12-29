@@ -69,14 +69,16 @@ def make_service_absent(task_id, service):
     if service in CRITICAL_SERVICES:
         return False, f"skipped critical service {service}"
     if _run(['systemctl', 'cat', service]).returncode != 0:
-        return False, f"{service} not installed (nothing to do)"
+        raise RuntimeError(f"{service} not installed on the assigned machine")
     active, enabled = _unit_state(service)
-    if not active and not enabled:
-        return False, f"{service} already stopped+disabled"
     _save(task_id, {'restore_type': 'unit', 'unit': service,
                     'was_active': active, 'was_enabled': enabled})
-    _run(['systemctl', 'disable', service])
-    _run(['systemctl', 'stop', service])
+    if not active and not enabled:
+        return True, f"{service} already stopped+disabled; original state recorded"
+    disabled = _run(['systemctl', 'disable', service])
+    stopped = _run(['systemctl', 'stop', service])
+    if disabled.returncode != 0 or stopped.returncode != 0:
+        raise RuntimeError(f'Could not prepare {service} starting state')
     return True, f"stopped+disabled {service} (was active={active}, enabled={enabled})"
 
 
@@ -85,14 +87,16 @@ def make_service_present(task_id, service):
     if service in CRITICAL_SERVICES:
         return False, f"skipped critical service {service}"
     if _run(['systemctl', 'cat', service]).returncode != 0:
-        return False, f"{service} not installed (nothing to do)"
+        raise RuntimeError(f"{service} not installed on the assigned machine")
     active, enabled = _unit_state(service)
-    if active and enabled:
-        return False, f"{service} already running+enabled"
     _save(task_id, {'restore_type': 'unit', 'unit': service,
                     'was_active': active, 'was_enabled': enabled})
-    _run(['systemctl', 'enable', service])
-    _run(['systemctl', 'start', service])
+    if active and enabled:
+        return True, f"{service} already running+enabled; original state recorded"
+    enabled_result = _run(['systemctl', 'enable', service])
+    started = _run(['systemctl', 'start', service])
+    if enabled_result.returncode != 0 or started.returncode != 0:
+        raise RuntimeError(f'Could not prepare {service} starting state')
     return True, f"started+enabled {service} (was active={active}, enabled={enabled})"
 
 
@@ -116,34 +120,21 @@ def make_timer_absent(task_id, timer):
 def backup_paths(task_id, paths):
     """Move existing files aside (restored on teardown) so a 'create X' task
     can't pass on a leftover from a previous session."""
-    from core.execution_target import get_active_target
-
-    active = get_active_target()
+    from core import target_fs
     moved = []
-    if active is not None and active.is_remote:
-        for p in paths:
-            bak = p + '.rhcsa-bak'
-            exists = active.run(['test', '-e', p])
-            if exists.returncode != 0:
-                exists = active.run(['test', '-L', p])
-            if exists.returncode == 0:
-                active.run(['rm', '-f', bak])
-                if active.run(['mv', '-f', p, bak]).returncode == 0:
-                    moved.append(p)
-    else:
-        for p in paths:
-            if os.path.lexists(p):
-                bak = p + '.rhcsa-bak'
-                try:
-                    if os.path.lexists(bak):
-                        os.remove(bak)
-                    shutil.move(p, bak)
-                    moved.append(p)
-                except OSError:
-                    pass
+    for p in paths:
+        bak = p + '.rhcsa-bak'
+        if target_fs.lexists(bak):
+            raise RuntimeError(f"Existing recovery backup must be restored first: {bak}")
+        if target_fs.lexists(p):
+            if target_fs.isdir(p):
+                raise RuntimeError(f"Refusing to move directory: {p}")
+            # Save intent before the operation; retain record on error.
+            _save(task_id, {'restore_type': 'file_backup', 'paths': moved + [p]})
+            target_fs.move(p, bak)
+            moved.append(p)
     if not moved:
         return False, "nothing to move aside"
-    _save(task_id, {'restore_type': 'file_backup', 'paths': moved})
     return True, f"moved aside {moved}"
 
 

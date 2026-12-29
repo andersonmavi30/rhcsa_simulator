@@ -388,7 +388,7 @@ class ExamSession:
         fault_tasks = [
             task
             for task in self.tasks
-            if getattr(task, "has_fault_injection", False)
+            if getattr(task, "has_fault_injection", False) is True
         ]
 
         if not fault_tasks:
@@ -412,8 +412,7 @@ class ExamSession:
                         msg,
                     )
                 else:
-                    if getattr(task, "disk_slots", 0):
-                        task._resource_error = msg
+                    task._resource_error = msg
                     skipped += 1
                     logger.warning(
                         "fault skipped (descriptive only): %s: %s",
@@ -422,8 +421,7 @@ class ExamSession:
                     )
 
             except Exception as e:
-                if getattr(task, "disk_slots", 0):
-                    task._resource_error = str(e)
+                task._resource_error = str(e)
                 skipped += 1
                 logger.warning(
                     "fault setup error: %s: %s",
@@ -446,7 +444,7 @@ class ExamSession:
         setup_tasks = [
             task
             for task in self.tasks
-            if getattr(task, "has_setup", False)
+            if getattr(task, "has_setup", False) is True
         ]
 
         if not setup_tasks:
@@ -469,6 +467,7 @@ class ExamSession:
                     )
 
             except Exception as e:
+                task._resource_error = str(e)
                 logger.warning(
                     "precondition error: %s: %s",
                     task.id,
@@ -824,7 +823,7 @@ class ExamSession:
                 ),
                 scenario_type=(
                     "troubleshooting"
-                    if getattr(task, "has_fault_injection", False)
+                    if getattr(task, "has_fault_injection", False) is True
                     else None
                 ),
             )

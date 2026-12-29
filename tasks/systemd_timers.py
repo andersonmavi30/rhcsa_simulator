@@ -4,7 +4,6 @@ Covers creating, configuring, enabling, converting, and troubleshooting
 systemd timer units -- a topic newly emphasized in the v10 exam objectives.
 """
 
-import os
 import random
 import logging
 from tasks.base import BaseTask
@@ -16,17 +15,67 @@ from validators.safe_executor import execute_safe
 logger = logging.getLogger(__name__)
 
 
+def _unit_has(path, section, key, expected=None):
+    """Read the assigned VM, ignoring comments and unrelated directives."""
+    result = execute_safe(["cat", path])
+    if not result.success:
+        return False
+    current = None
+    values = []
+    for line in result.stdout.splitlines():
+        line = line.strip()
+        if not line or line.startswith(("#", ";")):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            current = line[1:-1]
+        elif current == section and "=" in line:
+            name, value = (part.strip() for part in line.split("=", 1))
+            if name == key:
+                if not value:
+                    values.clear()
+                else:
+                    values.append(value)
+    return bool(values) if expected is None else values == [expected]
+
+
+
+def _unique_timer(label):
+    return f"rhcsa-{label}-{random.randint(100000,999999)}"
+
+
+class _OwnedTimerTask(BaseTask):
+    """Track only simulator-owned units, so practice runs leave no stale timer."""
+    has_setup = True
+
+    def setup_environment(self):
+        from tasks.troubleshooting import save_fault_state
+        from core import target_fs
+        import re
+        if not re.fullmatch(r"rhcsa-[a-zA-Z0-9_-]+", self.timer_name):
+            return False, "Non-simulator timer name; no setup or cleanup performed"
+        service = f"/etc/systemd/system/{self.timer_name}.service"
+        timer = f"/etc/systemd/system/{self.timer_name}.timer"
+        if target_fs.lexists(service) or target_fs.lexists(timer):
+            raise RuntimeError("Timer name collision; refusing to modify existing units")
+        save_fault_state(self.id, {"restore_type": "owned_timer",
+                                  "unit": self.timer_name})
+        return True, "Reserved dedicated timer and service names"
+
+    def _write_pair(self, schedule, service=True):
+        from core import target_fs
+        if service:
+            target_fs.write_text(f"/etc/systemd/system/{self.timer_name}.service",
+                                 f"[Service]\nType=oneshot\nExecStart={self.command}\n")
+        target_fs.write_text(f"/etc/systemd/system/{self.timer_name}.timer",
+                             f"[Timer]\nOnCalendar={schedule}\n[Install]\nWantedBy=timers.target\n")
+
+
 # ---------------------------------------------------------------------------
 # Shared pools for randomisation
 # ---------------------------------------------------------------------------
 _TIMER_NAMES = ['backup-logs', 'cleanup-tmp', 'sync-data', 'health-check']
 
-_TIMER_COMMANDS = [
-    '/usr/local/bin/backup-logs.sh',
-    '/usr/local/bin/cleanup-tmp.sh',
-    '/usr/local/bin/sync-data.sh',
-    '/usr/local/bin/health-check.sh',
-]
+_TIMER_COMMANDS = ['/usr/bin/true'] * len(_TIMER_NAMES)
 
 _ONCALENDAR_SCHEDULES = [
     ('Mon *-*-* 02:00:00', 'every Monday at 02:00'),
@@ -54,7 +103,7 @@ _CRON_TO_ONCALENDAR = [
 # ===== 1. CreateSystemdTimerTask (exam / 15pts) [PERSIST] [EXAM-SEEN] ======
 
 @TaskRegistry.register("systemd_timers")
-class CreateSystemdTimerTask(BaseTask):
+class CreateSystemdTimerTask(_OwnedTimerTask):
     """Create a complete systemd .service + .timer pair."""
 
     def __init__(self):
@@ -79,7 +128,7 @@ class CreateSystemdTimerTask(BaseTask):
 
     def generate(self, **params):
         idx = random.randrange(len(_TIMER_NAMES))
-        self.timer_name = params.get('timer_name', _TIMER_NAMES[idx])
+        self.timer_name = params.get('timer_name', _unique_timer(_TIMER_NAMES[idx]))
         self.command = params.get('command', _TIMER_COMMANDS[idx])
         schedule = params.get('schedule', random.choice(_ONCALENDAR_SCHEDULES))
         self.on_calendar = schedule[0]
@@ -116,15 +165,7 @@ class CreateSystemdTimerTask(BaseTask):
         tmr_unit = f'{self.timer_name}.timer'
 
         # Check 1: .service file exists and contains ExecStart (4 pts)
-        svc_ok = False
-        if os.path.isfile(svc_path):
-            try:
-                with open(svc_path, 'r') as fh:
-                    content = fh.read()
-                if f'ExecStart={self.command}' in content or self.command in content:
-                    svc_ok = True
-            except Exception:
-                pass
+        svc_ok = _unit_has(svc_path, 'Service', 'ExecStart', self.command)
 
         if svc_ok:
             checks.append(ValidationCheck(
@@ -144,15 +185,7 @@ class CreateSystemdTimerTask(BaseTask):
             ))
 
         # Check 2: .timer file exists and contains OnCalendar (4 pts)
-        tmr_ok = False
-        if os.path.isfile(tmr_path):
-            try:
-                with open(tmr_path, 'r') as fh:
-                    content = fh.read()
-                if f'OnCalendar={self.on_calendar}' in content or self.on_calendar in content:
-                    tmr_ok = True
-            except Exception:
-                pass
+        tmr_ok = _unit_has(tmr_path, 'Timer', 'OnCalendar', self.on_calendar)
 
         if tmr_ok:
             checks.append(ValidationCheck(
@@ -173,7 +206,7 @@ class CreateSystemdTimerTask(BaseTask):
 
         # Check 3: timer is enabled (4 pts)
         result = execute_safe(['systemctl', 'is-enabled', tmr_unit])
-        if result.success and 'enabled' in result.stdout:
+        if result.success and result.stdout.strip() == 'enabled':
             checks.append(ValidationCheck(
                 name="timer_enabled",
                 passed=True,
@@ -209,14 +242,14 @@ class CreateSystemdTimerTask(BaseTask):
                 message=f"Timer '{tmr_unit}' is not active",
             ))
 
-        passed = total_points >= (self.points * 0.7)
+        passed = all(check.passed for check in checks) and total_points == self.points
         return ValidationResult(self.id, passed, total_points, self.points, checks)
 
 
 # ===== 2. CreateOnCalendarTimerTask (exam / 15pts) [PERSIST] ===============
 
 @TaskRegistry.register("systemd_timers")
-class CreateOnCalendarTimerTask(BaseTask):
+class CreateOnCalendarTimerTask(_OwnedTimerTask):
     """Create a timer with a specific OnCalendar= real-time schedule."""
 
     def __init__(self):
@@ -239,13 +272,8 @@ class CreateOnCalendarTimerTask(BaseTask):
         self.on_calendar_desc = None
 
     def generate(self, **params):
-        self.timer_name = params.get('timer_name', f'scheduled-{random.choice(["report", "audit", "rotate", "digest"])}')
-        self.command = params.get('command', random.choice([
-            '/usr/local/bin/generate-report.sh',
-            '/usr/local/bin/rotate-logs.sh',
-            '/usr/local/bin/audit-check.sh',
-            '/usr/local/bin/daily-digest.sh',
-        ]))
+        self.timer_name = params.get('timer_name', _unique_timer(f'scheduled-{random.choice(["report", "audit", "rotate", "digest"])}'))
+        self.command = params.get('command', '/usr/bin/true')
         schedule = params.get('schedule', random.choice(_ONCALENDAR_SCHEDULES))
         self.on_calendar = schedule[0]
         self.on_calendar_desc = schedule[1]
@@ -282,15 +310,8 @@ class CreateOnCalendarTimerTask(BaseTask):
         tmr_unit = f'{self.timer_name}.timer'
 
         # Check 1: timer file exists with correct OnCalendar (7 pts)
-        oncal_ok = False
-        if os.path.isfile(tmr_path):
-            try:
-                with open(tmr_path, 'r') as fh:
-                    content = fh.read()
-                if self.on_calendar in content:
-                    oncal_ok = True
-            except Exception:
-                pass
+        oncal_ok = _unit_has(tmr_path, 'Timer', 'OnCalendar', self.on_calendar)
+        oncal_ok = oncal_ok and _unit_has(f'/etc/systemd/system/{self.timer_name}.service', 'Service', 'ExecStart', self.command)
 
         if oncal_ok:
             checks.append(ValidationCheck(
@@ -311,7 +332,7 @@ class CreateOnCalendarTimerTask(BaseTask):
 
         # Check 2: timer is enabled (4 pts)
         result = execute_safe(['systemctl', 'is-enabled', tmr_unit])
-        if result.success and 'enabled' in result.stdout:
+        if result.success and result.stdout.strip() == 'enabled':
             checks.append(ValidationCheck(
                 name="timer_enabled",
                 passed=True,
@@ -347,14 +368,14 @@ class CreateOnCalendarTimerTask(BaseTask):
                 message=f"Timer '{tmr_unit}' is not active",
             ))
 
-        passed = total_points >= (self.points * 0.7)
+        passed = all(check.passed for check in checks) and total_points == self.points
         return ValidationResult(self.id, passed, total_points, self.points, checks)
 
 
 # ===== 3. CreateOnBootTimerTask (medium / 10pts) [PERSIST] =================
 
 @TaskRegistry.register("systemd_timers")
-class CreateOnBootTimerTask(BaseTask):
+class CreateOnBootTimerTask(_OwnedTimerTask):
     """Create a monotonic timer that fires after boot (OnBootSec=)."""
 
     def __init__(self):
@@ -376,12 +397,8 @@ class CreateOnBootTimerTask(BaseTask):
         self.onboot_delay = None
 
     def generate(self, **params):
-        self.timer_name = params.get('timer_name', f'post-boot-{random.choice(["init", "check", "warmup", "setup"])}')
-        self.command = params.get('command', random.choice([
-            '/usr/local/bin/post-boot-init.sh',
-            '/usr/local/bin/system-warmup.sh',
-            '/usr/local/bin/boot-check.sh',
-        ]))
+        self.timer_name = params.get('timer_name', _unique_timer(f'post-boot-{random.choice(["init", "check", "warmup", "setup"])}'))
+        self.command = params.get('command', '/usr/bin/true')
         self.onboot_delay = params.get('onboot_delay', random.choice(_ONBOOT_DELAYS))
 
         svc = f'{self.timer_name}.service'
@@ -414,15 +431,7 @@ class CreateOnBootTimerTask(BaseTask):
         tmr_unit = f'{self.timer_name}.timer'
 
         # Check 1: timer file exists and has OnBootSec (5 pts)
-        onboot_ok = False
-        if os.path.isfile(tmr_path):
-            try:
-                with open(tmr_path, 'r') as fh:
-                    content = fh.read()
-                if 'OnBootSec=' in content:
-                    onboot_ok = True
-            except Exception:
-                pass
+        onboot_ok = _unit_has(tmr_path, 'Timer', 'OnBootSec', self.onboot_delay)
 
         if onboot_ok:
             checks.append(ValidationCheck(
@@ -443,7 +452,7 @@ class CreateOnBootTimerTask(BaseTask):
 
         # Check 2: timer is enabled (3 pts)
         result = execute_safe(['systemctl', 'is-enabled', tmr_unit])
-        if result.success and 'enabled' in result.stdout:
+        if result.success and result.stdout.strip() == 'enabled':
             checks.append(ValidationCheck(
                 name="timer_enabled",
                 passed=True,
@@ -462,7 +471,7 @@ class CreateOnBootTimerTask(BaseTask):
 
         # Check 3: service file exists (2 pts)
         svc_path = f'/etc/systemd/system/{self.timer_name}.service'
-        if os.path.isfile(svc_path):
+        if _unit_has(svc_path, 'Service', 'ExecStart', self.command):
             checks.append(ValidationCheck(
                 name="service_file_exists",
                 passed=True,
@@ -479,14 +488,14 @@ class CreateOnBootTimerTask(BaseTask):
                 message=f"Service file not found: {svc_path}",
             ))
 
-        passed = total_points >= (self.points * 0.7)
+        passed = all(check.passed for check in checks) and total_points == self.points
         return ValidationResult(self.id, passed, total_points, self.points, checks)
 
 
 # ===== 4. CreateMonotonicTimerTask (medium / 10pts) [PERSIST] ==============
 
 @TaskRegistry.register("systemd_timers")
-class CreateMonotonicTimerTask(BaseTask):
+class CreateMonotonicTimerTask(_OwnedTimerTask):
     """Create a repeating monotonic timer using OnUnitActiveSec=."""
 
     def __init__(self):
@@ -508,13 +517,8 @@ class CreateMonotonicTimerTask(BaseTask):
         self.interval = None
 
     def generate(self, **params):
-        self.timer_name = params.get('timer_name', f'repeat-{random.choice(["monitor", "poll", "sweep", "ping"])}')
-        self.command = params.get('command', random.choice([
-            '/usr/local/bin/system-monitor.sh',
-            '/usr/local/bin/service-poll.sh',
-            '/usr/local/bin/cache-sweep.sh',
-            '/usr/local/bin/health-ping.sh',
-        ]))
+        self.timer_name = params.get('timer_name', _unique_timer(f'repeat-{random.choice(["monitor", "poll", "sweep", "ping"])}'))
+        self.command = params.get('command', '/usr/bin/true')
         self.interval = params.get('interval', random.choice(_ONUNIT_ACTIVE_INTERVALS))
 
         svc = f'{self.timer_name}.service'
@@ -547,15 +551,8 @@ class CreateMonotonicTimerTask(BaseTask):
         tmr_unit = f'{self.timer_name}.timer'
 
         # Check 1: timer file has OnUnitActiveSec (5 pts)
-        onunit_ok = False
-        if os.path.isfile(tmr_path):
-            try:
-                with open(tmr_path, 'r') as fh:
-                    content = fh.read()
-                if 'OnUnitActiveSec=' in content:
-                    onunit_ok = True
-            except Exception:
-                pass
+        onunit_ok = (_unit_has(tmr_path, 'Timer', 'OnUnitActiveSec', self.interval)
+                     and _unit_has(tmr_path, 'Timer', 'OnBootSec', self.interval))
 
         if onunit_ok:
             checks.append(ValidationCheck(
@@ -576,7 +573,7 @@ class CreateMonotonicTimerTask(BaseTask):
 
         # Check 2: timer is enabled (3 pts)
         result = execute_safe(['systemctl', 'is-enabled', tmr_unit])
-        if result.success and 'enabled' in result.stdout:
+        if result.success and result.stdout.strip() == 'enabled':
             checks.append(ValidationCheck(
                 name="timer_enabled",
                 passed=True,
@@ -595,7 +592,7 @@ class CreateMonotonicTimerTask(BaseTask):
 
         # Check 3: service file exists (2 pts)
         svc_path = f'/etc/systemd/system/{self.timer_name}.service'
-        if os.path.isfile(svc_path):
+        if _unit_has(svc_path, 'Service', 'ExecStart', self.command):
             checks.append(ValidationCheck(
                 name="service_file_exists",
                 passed=True,
@@ -612,7 +609,7 @@ class CreateMonotonicTimerTask(BaseTask):
                 message=f"Service file not found: {svc_path}",
             ))
 
-        passed = total_points >= (self.points * 0.7)
+        passed = all(check.passed for check in checks) and total_points == self.points
         return ValidationResult(self.id, passed, total_points, self.points, checks)
 
 
@@ -659,7 +656,8 @@ class ListActiveTimersTask(BaseTask):
         total_points = 0
 
         # Check: output file exists and contains timer-related data
-        if os.path.exists(self.output_file):
+        output_result = execute_safe(['cat', self.output_file])
+        if output_result.success:
             checks.append(ValidationCheck(
                 name="output_file_exists",
                 passed=True,
@@ -669,8 +667,7 @@ class ListActiveTimersTask(BaseTask):
             total_points += 3
 
             try:
-                with open(self.output_file, 'r') as fh:
-                    content = fh.read()
+                content = output_result.stdout
                 # systemctl list-timers output contains ".timer" entries
                 has_timer_data = '.timer' in content or 'NEXT' in content or 'timers listed' in content
                 if has_timer_data and len(content.strip()) > 10:
@@ -706,21 +703,28 @@ class ListActiveTimersTask(BaseTask):
                 message=f"Output file not found: {self.output_file}",
             ))
 
-        passed = total_points >= (self.points * 0.6)
+        passed = all(check.passed for check in checks) and total_points == self.points
         return ValidationResult(self.id, passed, total_points, self.points, checks)
 
 
 # ===== 6. EnableTimerTask (exam / 12pts) [PERSIST] =========================
 
 @TaskRegistry.register("systemd_timers")
-class EnableTimerTask(BaseTask):
+class EnableTimerTask(_OwnedTimerTask):
     """Enable and start an existing systemd timer."""
 
     has_setup = True
 
     def setup_environment(self):
-        from tasks import env_setup
-        return env_setup.make_timer_absent(self.id, self.timer_name)
+        ok, message = super().setup_environment()
+        if not ok:
+            return ok, message
+        self.command = '/usr/bin/true'
+        self._write_pair('*-*-* 06:00:00')
+        result = self.execute_command(['systemctl', 'daemon-reload'])
+        if not result.success:
+            raise RuntimeError("Could not reload systemd for dedicated timer")
+        return True, "Dedicated disabled timer is ready"
 
     def __init__(self):
         super().__init__(
@@ -739,14 +743,7 @@ class EnableTimerTask(BaseTask):
         self.timer_name = None
 
     def generate(self, **params):
-        # Pick a well-known timer that typically ships with RHEL 10
-        well_known_timers = [
-            'fstrim',
-            'logrotate',
-            'dnf-makecache',
-            'systemd-tmpfiles-clean',
-        ]
-        self.timer_name = params.get('timer_name', random.choice(well_known_timers))
+        self.timer_name = params.get('timer_name', _unique_timer('enable'))
         tmr_unit = f'{self.timer_name}.timer'
 
         self.description = (
@@ -772,7 +769,7 @@ class EnableTimerTask(BaseTask):
 
         # Check 1: timer is enabled (6 pts)
         result = execute_safe(['systemctl', 'is-enabled', tmr_unit])
-        if result.success and 'enabled' in result.stdout:
+        if result.success and result.stdout.strip() == 'enabled':
             checks.append(ValidationCheck(
                 name="timer_enabled",
                 passed=True,
@@ -808,14 +805,14 @@ class EnableTimerTask(BaseTask):
                 message=f"Timer '{tmr_unit}' is not active (got: {result.stdout.strip()})",
             ))
 
-        passed = total_points >= (self.points * 0.7)
+        passed = all(check.passed for check in checks) and total_points == self.points
         return ValidationResult(self.id, passed, total_points, self.points, checks)
 
 
 # ===== 7. ConvertCronToTimerTask (hard / 18pts) [PERSIST] ==================
 
 @TaskRegistry.register("systemd_timers")
-class ConvertCronToTimerTask(BaseTask):
+class ConvertCronToTimerTask(_OwnedTimerTask):
     """Convert a cron expression into an equivalent systemd timer."""
 
     def __init__(self):
@@ -840,8 +837,8 @@ class ConvertCronToTimerTask(BaseTask):
         self.cron_desc = None
 
     def generate(self, **params):
-        self.timer_name = params.get('timer_name', f'converted-cron-{random.randint(10, 99)}')
-        self.command = params.get('command', '/usr/local/bin/migrated-task.sh')
+        self.timer_name = params.get('timer_name', _unique_timer(f'converted-cron-{random.randint(10, 99)}'))
+        self.command = params.get('command', '/usr/bin/true')
 
         mapping = params.get('mapping', random.choice(_CRON_TO_ONCALENDAR))
         self.cron_expression = mapping[0]
@@ -882,15 +879,7 @@ class ConvertCronToTimerTask(BaseTask):
         tmr_unit = f'{self.timer_name}.timer'
 
         # Check 1: service file exists with command (4 pts)
-        svc_ok = False
-        if os.path.isfile(svc_path):
-            try:
-                with open(svc_path, 'r') as fh:
-                    content = fh.read()
-                if self.command in content:
-                    svc_ok = True
-            except Exception:
-                pass
+        svc_ok = _unit_has(svc_path, 'Service', 'ExecStart', self.command)
 
         if svc_ok:
             checks.append(ValidationCheck(
@@ -910,16 +899,7 @@ class ConvertCronToTimerTask(BaseTask):
             ))
 
         # Check 2: timer file exists with approximately correct OnCalendar (6 pts)
-        tmr_ok = False
-        if os.path.isfile(tmr_path):
-            try:
-                with open(tmr_path, 'r') as fh:
-                    content = fh.read()
-                # Accept exact match or close equivalents
-                if self.oncalendar_equivalent in content or 'OnCalendar=' in content:
-                    tmr_ok = True
-            except Exception:
-                pass
+        tmr_ok = _unit_has(tmr_path, 'Timer', 'OnCalendar', self.oncalendar_equivalent)
 
         if tmr_ok:
             checks.append(ValidationCheck(
@@ -940,7 +920,7 @@ class ConvertCronToTimerTask(BaseTask):
 
         # Check 3: timer is enabled (4 pts)
         result = execute_safe(['systemctl', 'is-enabled', tmr_unit])
-        if result.success and 'enabled' in result.stdout:
+        if result.success and result.stdout.strip() == 'enabled':
             checks.append(ValidationCheck(
                 name="timer_enabled",
                 passed=True,
@@ -976,14 +956,14 @@ class ConvertCronToTimerTask(BaseTask):
                 message=f"Timer '{tmr_unit}' is not active",
             ))
 
-        passed = total_points >= (self.points * 0.7)
+        passed = all(check.passed for check in checks) and total_points == self.points
         return ValidationResult(self.id, passed, total_points, self.points, checks)
 
 
 # ===== 8. TroubleshootTimerTask (hard / 15pts) =============================
 
 @TaskRegistry.register("systemd_timers")
-class TroubleshootTimerTask(BaseTask):
+class TroubleshootTimerTask(_OwnedTimerTask):
     """Diagnose why a systemd timer is not firing."""
 
     def __init__(self):
@@ -1007,8 +987,8 @@ class TroubleshootTimerTask(BaseTask):
         self.scenario = None
 
     def generate(self, **params):
-        self.timer_name = params.get('timer_name', random.choice(_TIMER_NAMES))
-        self.command = params.get('command', '/usr/local/bin/maintenance.sh')
+        self.timer_name = params.get('timer_name', _unique_timer(random.choice(_TIMER_NAMES)))
+        self.command = params.get('command', '/usr/bin/true')
 
         scenarios = [
             {
@@ -1042,7 +1022,8 @@ class TroubleshootTimerTask(BaseTask):
             f"  - Likely cause: {self.scenario['desc']}\n"
             f"  - Diagnose the issue and fix it\n"
             f"  - The timer must be enabled, active, and its service unit must exist\n"
-            f"  - Command the service should run: {self.command}"
+            f"  - Command the service should run: {self.command}\n"
+            f"  - Recover schedule: *-*-* 06:00:00"
         )
 
         self.hints = [
@@ -1055,6 +1036,19 @@ class TroubleshootTimerTask(BaseTask):
         ]
         return self
 
+    def setup_environment(self):
+        ok, message = super().setup_environment()
+        if not ok:
+            return ok, message
+        scenario = self.scenario["id"]
+        self._write_pair("invalid-calendar" if scenario == "bad_oncalendar" else "*-*-* 06:00:00",
+                         service=scenario != "missing_service")
+        if scenario != "no_daemon_reload":
+            result = self.execute_command(["systemctl", "daemon-reload"])
+            if not result.success:
+                raise RuntimeError("Unable to prepare timer fault")
+        return True, "Dedicated timer fault prepared"
+
     def validate(self):
         checks = []
         total_points = 0
@@ -1064,7 +1058,7 @@ class TroubleshootTimerTask(BaseTask):
         tmr_unit = f'{self.timer_name}.timer'
 
         # Check 1: timer file exists (3 pts)
-        if os.path.isfile(tmr_path):
+        if _unit_has(tmr_path, 'Timer', 'OnCalendar', '*-*-* 06:00:00'):
             checks.append(ValidationCheck(
                 name="timer_file_exists",
                 passed=True,
@@ -1082,7 +1076,7 @@ class TroubleshootTimerTask(BaseTask):
             ))
 
         # Check 2: service file exists (3 pts)
-        if os.path.isfile(svc_path):
+        if _unit_has(svc_path, 'Service', 'ExecStart', self.command):
             checks.append(ValidationCheck(
                 name="service_file_exists",
                 passed=True,
@@ -1101,7 +1095,7 @@ class TroubleshootTimerTask(BaseTask):
 
         # Check 3: timer is enabled (4 pts)
         result = execute_safe(['systemctl', 'is-enabled', tmr_unit])
-        if result.success and 'enabled' in result.stdout:
+        if result.success and result.stdout.strip() == 'enabled':
             checks.append(ValidationCheck(
                 name="timer_enabled",
                 passed=True,
@@ -1137,5 +1131,5 @@ class TroubleshootTimerTask(BaseTask):
                 message=f"Timer '{tmr_unit}' is not active",
             ))
 
-        passed = total_points >= (self.points * 0.7)
+        passed = all(check.passed for check in checks) and total_points == self.points
         return ValidationResult(self.id, passed, total_points, self.points, checks)

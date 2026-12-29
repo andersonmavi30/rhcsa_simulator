@@ -11,6 +11,8 @@ Active faults are recorded in FAULT_STATE_FILE so system_reset() can
 always restore even if the simulator crashes mid-task.
 """
 
+from core import target_fs
+
 import json
 import logging
 import os
@@ -69,8 +71,16 @@ def _write_faults(faults: dict):
 def save_fault_state(task_id: str, restore_info: dict):
     """Record an active fault. Multiple concurrent faults are kept, keyed by
     task_id, so exam tasks that inject in parallel don't clobber each other."""
+    from core.execution_target import get_active_target
+    info = dict(restore_info)
+    target = get_active_target()
+    if target is not None and target.is_remote:
+        # Store the dispatch identity with each controller-owned record.
+        info["_target"] = {"host": target.host, "user": target.user, "name": target.name}
+    elif target is not None:
+        info["_target"] = {"name": "local"}
     faults = _read_faults()
-    faults[task_id] = restore_info
+    faults[task_id] = info
     _write_faults(faults)
 
 
@@ -137,8 +147,32 @@ def restore_any_active_fault():
             msgs.append(f"Legacy storage record {task_id} has no verified VM identity; manual cleanup needed")
             clean = False
             continue
-        _dispatch_restore(task_id, info, msgs)
-        clear_fault_state(task_id)
+        try:
+            from core.execution_target import use_execution_target, lab_target, local_target
+            from core import nfs_server
+            identity = info.get("_target")
+            if identity and identity.get("name") != "local":
+                cfg = (nfs_server.load_config() if identity.get("name") == "vm3"
+                       else lab_machine.load_config()) or {}
+                if (cfg.get("host"), cfg.get("user", "root")) != (identity.get("host"), identity.get("user")):
+                    raise RuntimeError("registered VM changed; manual recovery required")
+                target = lab_target(identity["host"], identity["user"], name=identity["name"])
+                if not target.run(["true"], timeout=15).success:
+                    raise RuntimeError("assigned VM unavailable")
+            elif identity and identity.get("name") == "local":
+                target = local_target()
+            elif lab_machine.get_host() and not info.get("remote_restore_script"):
+                raise RuntimeError("legacy record has no VM identity; manual recovery required")
+            else:
+                target = local_target()
+            with use_execution_target(target):
+                _dispatch_restore(task_id, info, msgs)
+            if getattr(target, "validation_error", None):
+                raise RuntimeError(target.validation_error)
+            clear_fault_state(task_id)
+        except Exception as exc:
+            clean = False
+            msgs.append(f"Recovery retained for {task_id}: {exc}")
     return clean, '\n'.join(msgs)
 
 
@@ -153,7 +187,7 @@ def _restore_remote(info, msgs):
     if rc == 0:
         msgs.append(f"Restored {label} on {host}")
     else:
-        msgs.append(f"Could not restore {label} on {host} (unreachable?)")
+        raise RuntimeError(f"Could not restore {label} on {host} (unreachable?)")
 
 
 def _dispatch_restore(task_id, info, msgs):
@@ -181,6 +215,18 @@ def _dispatch_restore(task_id, info, msgs):
         _restore_service(info, msgs)
     elif task_id.startswith('fault_sudoers'):
         _restore_sudoers_full(info, msgs)
+    elif task_id == 'boot_fstab_001':
+        lines = target_fs.read_text('/etc/fstab').splitlines(True)
+        target_fs.write_text('/etc/fstab', ''.join(line for line in lines
+            if 'UUID=00000000-dead-beef-0000-badbadbad00' not in line and '/dev/sdZ99' not in line))
+        msgs.append("Removed injected boot fstab entries")
+    elif task_id == 'boot_recovery_fix_fstab_001':
+        backup = info.get('backup')
+        if not backup or not target_fs.exists(backup):
+            raise RuntimeError("Recovery fstab backup missing; manual inspection needed")
+        target_fs.copy2(backup, '/etc/fstab')
+        target_fs.remove(backup)
+        msgs.append("Restored boot recovery fstab")
     elif task_id.startswith('fault_fstab') or task_id == 'boot_fstab_validate_001':
         _restore_fstab(info, msgs)
     elif (task_id.startswith('time_ntp') or task_id.startswith('time_chrony')
@@ -226,12 +272,14 @@ def _dispatch_restore(task_id, info, msgs):
     elif task_id == 'journalctl_persistent_journal_001':
         import shutil as _shutil
         backup = info.get('backup', '/var/lib/rhcsa-simulator/journald.conf.bak')
-        if os.path.exists(backup):
-            _shutil.copy2(backup, '/etc/systemd/journald.conf')
-            os.remove(backup)
+        if target_fs.exists(backup):
+            target_fs.copy2(backup, '/etc/systemd/journald.conf')
+            target_fs.remove(backup)
         _run(['systemctl', 'restart', 'systemd-journald'])
         msgs.append("Restored journald.conf")
     elif task_id == 'boot_troubleshoot_001':
+        if info.get("grub_content") is not None:
+            target_fs.write_text("/etc/default/grub", info["grub_content"])
         orig_target = info.get('orig_target', 'multi-user.target')
         _run(['systemctl', 'set-default', orig_target])
         added_param = info.get('added_param')
@@ -264,7 +312,7 @@ def _dispatch_restore(task_id, info, msgs):
             _run(['pkill', '-x', name])
         if d:
             import shutil as _sh
-            _sh.rmtree(d, ignore_errors=True)
+            target_fs.rmtree(d, ignore_errors=True)
         msgs.append(f"Killed injected '{name}' processes")
     elif task_id == 'proc_find_user_001':
         user = info.get('username', 'apache')
@@ -275,9 +323,9 @@ def _dispatch_restore(task_id, info, msgs):
     elif task_id.startswith('selinux_denial'):
         import shutil as _sh
         directory = info.get('directory')
-        if directory and os.path.exists(directory):
+        if directory and target_fs.exists(directory):
             _run(['restorecon', '-Rv', directory])
-            _sh.rmtree(directory, ignore_errors=True)
+            target_fs.rmtree(directory, ignore_errors=True)
         msgs.append(f"Removed injected SELinux practice dir {directory}")
     elif (task_id.startswith('lvm_lv_') or task_id.startswith('lvm_extend')
           or {'vg', 'dev'} <= set(info.keys())):
@@ -292,7 +340,7 @@ def _dispatch_restore(task_id, info, msgs):
             _run(['wipefs', '-a', dev])
         msgs.append(f"Cleaned up scratch LVM ({vg})")
     else:
-        msgs.append(f"Unknown fault type: {task_id}")
+        raise RuntimeError(f"Unknown fault type: {task_id}")
 
 
 # ── Shared restore helpers ────────────────────────────────────────────────────
@@ -334,10 +382,10 @@ def _restore_firewall(info, msgs):
 def _restore_sshd_config(info, msgs):
     marker = info.get('marker', '')
     if marker:
-        with open('/etc/ssh/sshd_config', 'r') as f:
+        with target_fs.open_text('/etc/ssh/sshd_config', 'r') as f:
             lines = f.readlines()
         cleaned = [l for l in lines if marker not in l]
-        with open('/etc/ssh/sshd_config', 'w') as f:
+        with target_fs.open_text('/etc/ssh/sshd_config', 'w') as f:
             f.writelines(cleaned)
         msgs.append("Removed injected sshd_config line")
     # Restart sshd only if it's not already running
@@ -362,8 +410,8 @@ def _restore_service(info, msgs):
 def _restore_sudoers(info, msgs):
     path = info.get('path')
     original_perms = info.get('original_perms', '0440')
-    if path and os.path.exists(path):
-        os.chmod(path, int(original_perms, 8))
+    if path and target_fs.exists(path):
+        target_fs.chmod(path, int(original_perms, 8))
         msgs.append(f"Restored {path} permissions to {original_perms}")
 
 
@@ -375,8 +423,8 @@ def _restore_sudoers_full(info, msgs):
     """Full crash-recovery restore: remove the practice sudoers file and user."""
     path = info.get('path', _SUDOERS_PRACTICE_FILE)
     user = info.get('user', _SUDOERS_PRACTICE_USER)
-    if os.path.exists(path):
-        os.remove(path)
+    if target_fs.exists(path):
+        target_fs.remove(path)
         msgs.append(f"Removed {path}")
     r = _run(['id', user])
     if r.returncode == 0:
@@ -412,7 +460,7 @@ def _restore_time_sync(info, msgs):
     conf = info.get('chrony_conf')
     if conf is not None:
         try:
-            with open('/etc/chrony.conf', 'w') as f:
+            with target_fs.open_text('/etc/chrony.conf', 'w') as f:
                 f.write(conf)
             _run(['systemctl', 'try-restart', 'chronyd'])
             msgs.append("Restored /etc/chrony.conf")
@@ -435,10 +483,10 @@ def _restore_time_sync(info, msgs):
 def _restore_fstab(info, msgs):
     marker = info.get('marker', '')
     if marker:
-        with open('/etc/fstab', 'r') as f:
+        with target_fs.open_text('/etc/fstab', 'r') as f:
             lines = f.readlines()
         cleaned = [l for l in lines if marker not in l]
-        with open('/etc/fstab', 'w') as f:
+        with target_fs.open_text('/etc/fstab', 'w') as f:
             f.writelines(cleaned)
         msgs.append("Removed injected fstab line")
 
@@ -460,15 +508,66 @@ def _restore_env_setup(info, msgs):
             _run(['systemctl', 'stop', unit])
         msgs.append(f"Restored {unit} (active={info.get('was_active')}, "
                     f"enabled={info.get('was_enabled')})")
+    elif rt == 'owned_archive':
+        import re
+        archive, destination, source = (info.get(k, "") for k in ("archive", "destination", "source"))
+        match = re.fullmatch(r"/tmp/rhcsa-archive-([0-9]+)\.tar\.gz", archive)
+        if not match or destination != f"/tmp/rhcsa-extract-{match[1]}" or source != f"/tmp/rhcsa-source-{match[1]}":
+            raise RuntimeError("Invalid practice archive recovery paths")
+        for directory in (destination, source):
+            if target_fs.lexists(directory):
+                if target_fs.islink(directory) or not target_fs.isdir(directory):
+                    raise RuntimeError("Unexpected practice directory type")
+                target_fs.rmtree(directory)
+        if target_fs.lexists(archive):
+            if not target_fs.isfile(archive) or target_fs.islink(archive):
+                raise RuntimeError("Unexpected archive type")
+            target_fs.remove(archive)
+        msgs.append("Removed dedicated practice archive and extraction")
+    elif rt == 'network_profile':
+        import re
+        profile = info.get("profile", "")
+        if not re.fullmatch(r"rhcsa-dhcp-[0-9]+", profile):
+            raise RuntimeError("Invalid DHCP profile name")
+        listing = _run(["nmcli", "-g", "NAME", "connection", "show"])
+        if listing.returncode != 0:
+            raise RuntimeError("Cannot inspect DHCP profile")
+        if profile in listing.stdout.splitlines():
+            if _run(["nmcli", "con", "delete", profile]).returncode != 0:
+                raise RuntimeError("Could not remove DHCP practice profile")
+        msgs.append(f"Removed dedicated profile {profile}")
+    elif rt == 'boot_target':
+        original = info.get("target")
+        if original not in ("multi-user.target", "graphical.target"):
+            raise RuntimeError("Unknown original boot target")
+        if _run(["systemctl", "set-default", original]).returncode != 0:
+            raise RuntimeError("Could not restore original boot target")
+        msgs.append(f"Restored default target {original}")
+    elif rt == 'owned_timer':
+        import re
+        name = info.get("unit", "")
+        if not re.fullmatch(r"rhcsa-[a-zA-Z0-9_-]+", name):
+            raise RuntimeError("Invalid dedicated timer recovery name")
+        timer = name + ".timer"
+        for unit in (timer, name + ".service"):
+            # Missing units are normal if the candidate never created them.
+            if target_fs.lexists("/etc/systemd/system/" + unit):
+                _run(["systemctl", "stop", unit])
+                if unit == timer:
+                    _run(["systemctl", "disable", unit])
+                target_fs.remove("/etc/systemd/system/" + unit)
+        if _run(["systemctl", "daemon-reload"]).returncode != 0:
+            raise RuntimeError("systemd cleanup reload failed")
+        msgs.append(f"Cleaned dedicated timer {timer}")
     elif rt == 'file_backup':
         import shutil as _shutil
         for p in info.get('paths', []):
             bak = p + '.rhcsa-bak'
-            if os.path.exists(bak):
-                try:
-                    _shutil.move(bak, p)
-                except OSError:
-                    pass
+            if not target_fs.lexists(bak):
+                raise RuntimeError(f"Recorded backup missing: {bak}")
+            if target_fs.isdir(p):
+                raise RuntimeError(f"Refusing to overwrite directory: {p}")
+            target_fs.move(bak, p)
         msgs.append(f"Restored original file(s): {info.get('paths')}")
     elif rt == 'pkg_remove':
         pkg = info.get('pkg')
@@ -547,12 +646,12 @@ def _seed_avc_denial(avc_body, journal_msg):
     serial = _random.randint(9000, 99999)
     line = f"type=AVC msg=audit({ts}:{serial}): avc:  denied  {avc_body}\n"
     try:
-        existed = os.path.exists(_AUDIT_LOG)
-        os.makedirs(os.path.dirname(_AUDIT_LOG), exist_ok=True)
-        with open(_AUDIT_LOG, 'a') as f:
+        existed = target_fs.exists(_AUDIT_LOG)
+        target_fs.makedirs(os.path.dirname(_AUDIT_LOG), exist_ok=True)
+        with target_fs.open_text(_AUDIT_LOG, 'a') as f:
             f.write(line)
         if not existed:
-            os.chmod(_AUDIT_LOG, 0o600)
+            target_fs.chmod(_AUDIT_LOG, 0o600)
     except OSError:
         pass
     try:
@@ -628,10 +727,10 @@ class SELinuxHttpdContextFaultTask(TroubleshootingTask):
 
     def inject_fault(self):
         # Create a test file so there's actually content to serve
-        os.makedirs(self.web_root, exist_ok=True)
+        target_fs.makedirs(self.web_root, exist_ok=True)
         test_file = f'{self.web_root}/index.html'
-        if not os.path.exists(test_file):
-            with open(test_file, 'w') as f:
+        if not target_fs.exists(test_file):
+            with target_fs.open_text(test_file, 'w') as f:
                 f.write('<html><body>RHCSA test</body></html>\n')
 
         # Set wrong SELinux type — etc_t blocks httpd from reading
@@ -666,7 +765,7 @@ class SELinuxHttpdContextFaultTask(TroubleshootingTask):
         msgs = []
         _restore_selinux_context({'path': self.web_root}, msgs)
         _restore_httpd_setup(self.id, msgs)
-        clear_fault_state()
+        clear_fault_state(self.id)
         return True, '; '.join(msgs)
 
     def validate(self):
@@ -794,7 +893,7 @@ class SELinuxHttpdBooleanFaultTask(TroubleshootingTask):
         msgs = []
         _restore_selinux_boolean({'boolean': self.boolean_name, 'original_value': self._original_value}, msgs)
         _restore_httpd_setup(self.id, msgs)
-        clear_fault_state()
+        clear_fault_state(self.id)
         return True, '; '.join(msgs)
 
     def validate(self):
@@ -879,10 +978,10 @@ class FirewallHttpBlockedFaultTask(TroubleshootingTask):
             return False, "httpd is not installed (declined at the install offer) — skipping this scenario"
 
         # Content + a running httpd so "curl localhost works" is actually true
-        os.makedirs('/var/www/html', exist_ok=True)
+        target_fs.makedirs('/var/www/html', exist_ok=True)
         test_file = '/var/www/html/index.html'
-        if not os.path.exists(test_file):
-            with open(test_file, 'w') as f:
+        if not target_fs.exists(test_file):
+            with target_fs.open_text(test_file, 'w') as f:
                 f.write('<html><body>RHCSA test</body></html>\n')
         _ensure_httpd_running(self.id)
 
@@ -904,7 +1003,7 @@ class FirewallHttpBlockedFaultTask(TroubleshootingTask):
         msgs = []
         _restore_firewall({'zone': self.zone, 'service': self.service}, msgs)
         _restore_httpd_setup(self.id, msgs)
-        clear_fault_state()
+        clear_fault_state(self.id)
         return True, '; '.join(msgs)
 
     def validate(self):
@@ -984,16 +1083,15 @@ class SshdBadConfigFaultTask(TroubleshootingTask):
 
     def inject_fault(self):
         bad_line = f'InvalidDirective ExamBreaker {self.MARKER}\n'
-        with open('/etc/ssh/sshd_config', 'a') as f:
-            f.write(bad_line)
-
         save_fault_state(self.id, {'marker': self.MARKER})
+        with target_fs.open_text('/etc/ssh/sshd_config', 'a') as f:
+            f.write(bad_line)
         return True, f"Appended invalid directive to /etc/ssh/sshd_config"
 
     def restore_fault(self):
         msgs = []
         _restore_sshd_config({'marker': self.MARKER}, msgs)
-        clear_fault_state()
+        clear_fault_state(self.id)
         return True, '; '.join(msgs)
 
     def validate(self):
@@ -1099,7 +1197,7 @@ class HttpdDisabledFaultTask(TroubleshootingTask):
             'was_enabled': self._was_enabled,
         }, msgs)
         _restore_httpd_setup(self.id, msgs)
-        clear_fault_state()
+        clear_fault_state(self.id)
         return True, '; '.join(msgs)
 
     def validate(self):
@@ -1174,9 +1272,9 @@ class SudoersWrongPermsFaultTask(TroubleshootingTask):
 
         # Write sudoers file with correct content but wrong permissions
         content = f"{self.PRACTICE_USER} ALL=(ALL) NOPASSWD: /usr/bin/systemctl status\n"
-        with open(self.SUDOERS_FILE, 'w') as f:
+        with target_fs.open_text(self.SUDOERS_FILE, 'w') as f:
             f.write(content)
-        os.chmod(self.SUDOERS_FILE, 0o777)   # sudo will ignore this
+        target_fs.chmod(self.SUDOERS_FILE, 0o777)   # sudo will ignore this
 
         save_fault_state(self.id, {
             'path': self.SUDOERS_FILE,
@@ -1187,13 +1285,13 @@ class SudoersWrongPermsFaultTask(TroubleshootingTask):
 
     def restore_fault(self):
         msgs = []
-        if os.path.exists(self.SUDOERS_FILE):
-            os.remove(self.SUDOERS_FILE)
+        if target_fs.exists(self.SUDOERS_FILE):
+            target_fs.remove(self.SUDOERS_FILE)
             msgs.append(f"Removed {self.SUDOERS_FILE}")
         # Remove practice user
         _run(['userdel', self.PRACTICE_USER])
         msgs.append(f"Removed practice user {self.PRACTICE_USER}")
-        clear_fault_state()
+        clear_fault_state(self.id)
         return True, '; '.join(msgs)
 
     def validate(self):
@@ -1201,7 +1299,7 @@ class SudoersWrongPermsFaultTask(TroubleshootingTask):
         score = 0
 
         # Check 1: file exists (2 pts)
-        if os.path.exists(self.SUDOERS_FILE):
+        if target_fs.exists(self.SUDOERS_FILE):
             checks.append(ValidationCheck("file_exists", True, 2, message=f"{self.SUDOERS_FILE} exists"))
             score += 2
         else:
@@ -1210,7 +1308,7 @@ class SudoersWrongPermsFaultTask(TroubleshootingTask):
             return ValidationResult(self.id, False, score, self.points, checks)
 
         # Check 2: permissions are 0440 (4 pts)
-        stat = os.stat(self.SUDOERS_FILE)
+        stat = target_fs.stat(self.SUDOERS_FILE)
         perms = oct(stat.st_mode)[-4:]
         if perms in ('0440', '0400'):
             checks.append(ValidationCheck("correct_perms", True, 4, message=f"Permissions are {perms}"))
@@ -1274,12 +1372,12 @@ class BadFstabFaultTask(TroubleshootingTask):
         return self
 
     def inject_fault(self):
-        os.makedirs(self.MOUNTPOINT, exist_ok=True)
+        target_fs.makedirs(self.MOUNTPOINT, exist_ok=True)
         bad_entry = (
             f"UUID=00000000-dead-beef-0000-000000000000 {self.MOUNTPOINT} "
             f"xfs defaults 0 0 {self.MARKER}\n"
         )
-        with open('/etc/fstab', 'a') as f:
+        with target_fs.open_text('/etc/fstab', 'a') as f:
             f.write(bad_entry)
 
         save_fault_state(self.id, {'marker': self.MARKER})
@@ -1289,10 +1387,10 @@ class BadFstabFaultTask(TroubleshootingTask):
         msgs = []
         _restore_fstab({'marker': self.MARKER}, msgs)
         try:
-            os.rmdir(self.MOUNTPOINT)
+            target_fs.rmdir(self.MOUNTPOINT)
         except OSError:
             pass
-        clear_fault_state()
+        clear_fault_state(self.id)
         return True, '; '.join(msgs)
 
     def validate(self):
@@ -1310,13 +1408,13 @@ class BadFstabFaultTask(TroubleshootingTask):
                                           message="Bad fstab entry still present"))
 
         # Check 2: mount -a succeeds (5 pts)
-        r = execute_safe(['mount', '-a'])
+        r = execute_safe(['findmnt', '--verify'])
         if r.returncode == 0:
-            checks.append(ValidationCheck("mount_a_clean", True, 5, message="mount -a completes without errors"))
+            checks.append(ValidationCheck("mount_a_clean", True, 5, message="fstab verification completes without errors"))
             score += 5
         else:
             checks.append(ValidationCheck("mount_a_clean", False, 0, max_points=5,
-                                          message=f"mount -a still fails: {r.stderr.strip()[:100]}"))
+                                          message=f"fstab verification still fails: {r.stderr.strip()[:100]}"))
 
         return ValidationResult(self.id, score >= self.points * 0.7, score, self.points, checks)
 

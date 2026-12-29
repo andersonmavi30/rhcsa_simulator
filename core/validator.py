@@ -104,8 +104,18 @@ class ValidationEngine:
                 return ValidationResult(task.id, False, 0, task.points,
                                         error_message=task._resource_error)
             self.logger.info(f"Validating task: {task.id}")
-            with use_execution_target(getattr(task, "execution_target", None)):
+            target = getattr(task, "execution_target", None)
+            if getattr(target, "is_remote", False) is True:
+                target.validation_error = None
+            with use_execution_target(target):
                 result = task.validate()
+            if getattr(target, "is_remote", False) is True and getattr(target, "validation_error", None):
+                if isinstance(result, ValidationResult):
+                    result.passed = False
+                    result.error_message = target.validation_error
+                    return result
+                return ValidationResult(task.id, False, 0, task.points,
+                                        error_message=target.validation_error)
             if not isinstance(result, ValidationResult):
                 self.logger.error(f"Task {task.id} returned invalid result type")
                 return ValidationResult(
@@ -131,8 +141,18 @@ class ValidationEngine:
                 return ValidationResult(task.id, False, 0, task.points,
                                         error_message=task._resource_error)
             self.logger.info(f"Validating persistence for task: {task.id}")
-            with use_execution_target(getattr(task, "execution_target", None)):
+            target = getattr(task, "execution_target", None)
+            if getattr(target, "is_remote", False) is True:
+                target.validation_error = None
+            with use_execution_target(target):
                 result = task.validate_persistence()
+            if getattr(target, "is_remote", False) is True and getattr(target, "validation_error", None):
+                if isinstance(result, ValidationResult):
+                    result.passed = False
+                    result.error_message = target.validation_error
+                    return result
+                return ValidationResult(task.id, False, 0, task.points,
+                                        error_message=target.validation_error)
             if not isinstance(result, ValidationResult):
                 return ValidationResult(
                     task_id=task.id, passed=False, score=0,

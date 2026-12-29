@@ -6,6 +6,8 @@ Covers boot log analysis, persistent journal configuration,
 unit-based filtering, and journal size management.
 """
 
+from core import target_fs
+
 import os
 import random
 import logging
@@ -100,7 +102,7 @@ class BootLogAnalysisTask(BaseTask):
         total_points = 0
 
         # Check 1: Output file exists (3 points)
-        if not os.path.exists(self.output_file):
+        if not target_fs.exists(self.output_file):
             checks.append(ValidationCheck(
                 name="output_file_exists",
                 passed=False,
@@ -120,7 +122,7 @@ class BootLogAnalysisTask(BaseTask):
 
         # Check 2: File has content (3 points)
         try:
-            file_size = os.path.getsize(self.output_file)
+            file_size = target_fs.getsize(self.output_file)
             if file_size > 0:
                 checks.append(ValidationCheck(
                     name="file_has_content",
@@ -148,7 +150,7 @@ class BootLogAnalysisTask(BaseTask):
 
         # Check 3: Content appears to be journal output (4 points)
         try:
-            with open(self.output_file, 'r') as f:
+            with target_fs.open_text(self.output_file, 'r') as f:
                 content = f.read(8192)  # Read first 8KB for analysis
 
             # Journal output typically contains timestamps, hostnames, and unit names
@@ -261,27 +263,32 @@ class PersistentJournalTask(BaseTask):
         # Save original journald.conf
         conf = '/etc/systemd/journald.conf'
         backup = '/var/lib/rhcsa-simulator/journald.conf.bak'
-        os.makedirs(os.path.dirname(backup), exist_ok=True)
-        if not os.path.exists(conf):
-            os.makedirs(os.path.dirname(conf), exist_ok=True)
-            with open(conf, 'w') as f:
+        target_fs.makedirs(os.path.dirname(backup), exist_ok=True)
+        if not target_fs.exists(conf):
+            target_fs.makedirs(os.path.dirname(conf), exist_ok=True)
+            with target_fs.open_text(conf, 'w') as f:
                 f.write('[Journal]\n# Storage=auto\n')
-        shutil.copy2(conf, backup)
+        target_fs.copy2(conf, backup)
 
         # Remove /var/log/journal to break persistence
         journal_dir = '/var/log/journal'
-        had_dir = os.path.isdir(journal_dir)
-        if had_dir:
-            shutil.rmtree(journal_dir)
+        had_dir = target_fs.isdir(journal_dir)
+        # Do not erase existing logs. Volatile configuration is the fault.
+        from tasks.troubleshooting import save_fault_state
+        save_fault_state(self.id, {
+            'backup': backup,
+            'had_dir': had_dir,
+            'target_setting': self._target_setting,
+        })
 
         # Set Storage=volatile in journald.conf
-        with open(conf) as f:
+        with target_fs.open_text(conf) as f:
             content = f.read()
         import re
         content = re.sub(r'(?m)^#?Storage=.*$', 'Storage=volatile', content)
         if 'Storage=' not in content:
             content = content.replace('[Journal]', '[Journal]\nStorage=volatile')
-        with open(conf, 'w') as f:
+        with target_fs.open_text(conf, 'w') as f:
             f.write(content)
 
         _target_run(['systemctl', 'restart', 'systemd-journald'], capture_output=True)
@@ -292,30 +299,30 @@ class PersistentJournalTask(BaseTask):
             'had_dir': had_dir,
             'target_setting': self._target_setting,
         })
-        return True, "Set Storage=volatile and removed /var/log/journal"
+        return True, "Set Storage=volatile without deleting existing logs"
 
     def restore_fault(self):
         from core.execution_target import run_compat as _target_run
         import shutil
         from tasks.troubleshooting import load_fault_state, clear_fault_state
 
-        state = load_fault_state()
+        state = load_fault_state(self.id)
         info = state.get('restore_info', {}) if state else {}
         backup = info.get('backup', '/var/lib/rhcsa-simulator/journald.conf.bak')
         had_dir = info.get('had_dir', True)
         journal_dir = '/var/log/journal'
 
-        if os.path.exists(backup):
-            shutil.copy2(backup, '/etc/systemd/journald.conf')
-            os.remove(backup)
+        if target_fs.exists(backup):
+            target_fs.copy2(backup, '/etc/systemd/journald.conf')
+            target_fs.remove(backup)
 
-        if had_dir and not os.path.isdir(journal_dir):
-            os.makedirs(journal_dir, exist_ok=True)
+        if had_dir and not target_fs.isdir(journal_dir):
+            target_fs.makedirs(journal_dir, exist_ok=True)
             _target_run(['chown', 'root:systemd-journal', journal_dir], capture_output=True)
             _target_run(['chmod', '2755', journal_dir], capture_output=True)
 
         _target_run(['systemctl', 'restart', 'systemd-journald'], capture_output=True)
-        clear_fault_state()
+        clear_fault_state(self.id)
         return True, "Restored journald.conf and restarted systemd-journald"
 
     def validate(self):
@@ -325,7 +332,7 @@ class PersistentJournalTask(BaseTask):
 
         # Check 1: /var/log/journal directory exists (3 points)
         journal_dir = '/var/log/journal'
-        if os.path.isdir(journal_dir):
+        if target_fs.isdir(journal_dir):
             checks.append(ValidationCheck(
                 name="journal_dir_exists",
                 passed=True,
@@ -355,9 +362,9 @@ class PersistentJournalTask(BaseTask):
         storage_configured = False
         storage_value_found = None
 
-        if os.path.exists(journald_conf):
+        if target_fs.exists(journald_conf):
             try:
-                with open(journald_conf, 'r') as f:
+                with target_fs.open_text(journald_conf, 'r') as f:
                     for line in f:
                         stripped = line.strip()
                         if stripped.startswith('#') or not stripped:
@@ -373,9 +380,9 @@ class PersistentJournalTask(BaseTask):
                     storage_configured = storage_value_found in ('auto', 'persistent')
 
                 # Also accept: Storage=auto with /var/log/journal existing
-                if not storage_configured and os.path.isdir(journal_dir):
+                if not storage_configured and target_fs.isdir(journal_dir):
                     if storage_value_found == 'auto' or (
-                        storage_value_found is None and os.path.isdir(journal_dir)
+                        storage_value_found is None and target_fs.isdir(journal_dir)
                     ):
                         # Default behavior with directory present counts
                         storage_configured = True
@@ -410,7 +417,7 @@ class PersistentJournalTask(BaseTask):
 
         # Check if persistent journal data files exist
         journal_has_data = False
-        if os.path.isdir(journal_dir):
+        if target_fs.isdir(journal_dir):
             result = execute_safe(['ls', '-A', journal_dir])
             if result.success and result.stdout.strip():
                 journal_has_data = True
@@ -530,7 +537,7 @@ class FilterJournalByUnitTask(BaseTask):
         total_points = 0
 
         # Check 1: Output file exists (2 points)
-        if not os.path.exists(self.output_file):
+        if not target_fs.exists(self.output_file):
             checks.append(ValidationCheck(
                 name="output_file_exists",
                 passed=False,
@@ -550,7 +557,7 @@ class FilterJournalByUnitTask(BaseTask):
 
         # Check 2: File contains relevant unit data (4 points)
         try:
-            with open(self.output_file, 'r') as f:
+            with target_fs.open_text(self.output_file, 'r') as f:
                 content = f.read(16384)  # First 16KB
 
             # Derive the unit base name for matching (e.g., sshd from sshd.service)
@@ -721,7 +728,7 @@ class JournalSizeManagementTask(BaseTask):
         total_points = 0
         journald_conf = '/etc/systemd/journald.conf'
 
-        if not os.path.exists(journald_conf):
+        if not target_fs.exists(journald_conf):
             checks.append(ValidationCheck(
                 name="journald_conf_exists",
                 passed=False,
@@ -732,7 +739,7 @@ class JournalSizeManagementTask(BaseTask):
             return ValidationResult(self.id, False, 0, self.points, checks)
 
         try:
-            with open(journald_conf, 'r') as f:
+            with target_fs.open_text(journald_conf, 'r') as f:
                 config_lines = f.readlines()
         except Exception as e:
             checks.append(ValidationCheck(

@@ -741,6 +741,7 @@ class LockUnlockUserTask(BaseTask):
         if self.action == "lock":
             self.description = (
                 f"Lock the user account '{self.username}':\n"
+                f"  - If missing, create this practice user and set a password first.\n"
                 f"  - Prevent the user from logging in via password\n"
                 f"  - The account must still exist (do NOT delete it)\n"
                 f"  - Ensure the account is locked"
@@ -748,7 +749,8 @@ class LockUnlockUserTask(BaseTask):
         else:
             self.description = (
                 f"Unlock the user account '{self.username}':\n"
-                f"  - The account is currently locked\n"
+                f"  - If missing, create this practice user, assign a password, then lock it.\n"
+                f"  - The account starts locked\n"
                 f"  - Re-enable password-based authentication\n"
                 f"  - Ensure the account is fully unlocked"
             )
@@ -785,7 +787,9 @@ class LockUnlockUserTask(BaseTask):
 
         output = status_result.stdout.strip()
         # Format: username LK/PS/NP ...
-        is_locked = " LK " in output or " L " in output
+        fields = output.split()
+        is_locked = len(fields) >= 2 and fields[1] in ("L", "LK")
+        has_password = len(fields) >= 2 and fields[1] in ("P", "PS")
 
         if self.action == "lock":
             if is_locked:
@@ -797,7 +801,7 @@ class LockUnlockUserTask(BaseTask):
                               "Account is NOT locked (expected locked)",
                               max_points=5))
         else:
-            if not is_locked:
+            if has_password:
                 checks.append(ValidationCheck("account_unlocked", True, 5,
                               "Account is correctly unlocked"))
                 total += 5

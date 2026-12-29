@@ -3,6 +3,8 @@ Boot and system target tasks for RHCSA EX200 v10 exam.
 Category: boot (10 tasks)
 """
 
+from core import target_fs
+
 import os
 import random
 import logging
@@ -230,12 +232,8 @@ class AddKernelParameterTask(BaseTask):
         parameters = [
             ('audit=1', 'enable kernel auditing'),
             ('crashkernel=auto', 'reserve memory for kdump crash kernel'),
-            ('net.ifnames=0', 'use traditional network interface naming'),
-            ('biosdevname=0', 'disable BIOS-based device naming'),
             ('nofb', 'disable framebuffer console'),
             ('systemd.unit=multi-user.target', 'boot directly to multi-user target'),
-            ('ipv6.disable=1', 'disable IPv6 at kernel level'),
-            ('rd.auto=1', 'enable automatic assembly of storage'),
         ]
 
         if params.get('parameter'):
@@ -333,7 +331,7 @@ class RemoveKernelParameterTask(BaseTask):
     has_fault_injection = True
 
     # These are NOT present on a default RHEL 10 kernel cmdline
-    _INJECTABLE_PARAMS = ['nofb', 'audit=0', 'biosdevname=0', 'nosplash']
+    _INJECTABLE_PARAMS = ['nofb', 'audit=1', 'nosplash']
 
     def __init__(self):
         super().__init__(
@@ -375,7 +373,7 @@ class RemoveKernelParameterTask(BaseTask):
         param = self.parameter
         r = _target_run(['grubby', '--args', param, '--update-kernel=ALL'], capture_output=True)
         if r.returncode != 0:
-            return False, f"grubby failed: {r.stderr.decode().strip()}"
+            return False, f"grubby failed: {r.stderr.strip()}"
         from tasks.troubleshooting import save_fault_state
         save_fault_state(self.id, {'parameter': param})
         return True, f"Added kernel parameter '{param}' via grubby"
@@ -385,18 +383,18 @@ class RemoveKernelParameterTask(BaseTask):
         param = self.parameter
         _target_run(['grubby', '--remove-args', param, '--update-kernel=ALL'], capture_output=True)
         from tasks.troubleshooting import clear_fault_state
-        clear_fault_state()
+        clear_fault_state(self.id)
         return True, f"Removed kernel parameter '{param}'"
 
     def validate(self):
         checks = []
         total_points = 0
 
-        if '=' in self.parameter:
-            param_name = self.parameter.split('=', 1)[0]
-            param_exists = validate_grub_parameter(param_name)
-        else:
-            param_exists = validate_grub_parameter(self.parameter)
+        observed = get_grub_cmdline()
+        param_name = self.parameter.split('=', 1)[0]
+        param_exists = observed is None or any(
+            token.split('=', 1)[0] == param_name for token in observed.split()
+        )
 
         # Check 1: Parameter removed (6 pts)
         if not param_exists:
@@ -434,7 +432,7 @@ class RemoveKernelParameterTask(BaseTask):
                 message="GRUB config not yet regenerated (run grub2-mkconfig or use grubby)"
             ))
 
-        passed = total_points >= (self.points * 0.6)
+        passed = all(check.passed for check in checks)
         return ValidationResult(self.id, passed, total_points, self.points, checks)
 
 
@@ -548,15 +546,21 @@ class BootTroubleshootingTask(BaseTask):
         r = _target_run(['grep', 'GRUB_TIMEOUT=', '/etc/default/grub'], capture_output=True, text=True)
         cur_timeout_line = r.stdout.strip() if r.returncode == 0 else ''
 
-        # Set wrong target
+        grub_content = target_fs.read_text('/etc/default/grub')
+        from tasks.troubleshooting import save_fault_state
+        save_fault_state(self.id, {
+            'orig_target': cur_target,
+            'orig_timeout_line': cur_timeout_line,
+            'grub_content': grub_content,
+            'added_param': s.get('add_param'),
+            'removed_param': s.get('remove_param'),
+            'grub_cfg': '/boot/grub2/grub.cfg',
+        })
+        # Set wrong target only after durable recovery state is saved.
         _target_run(['systemctl', 'set-default', s['inject_target']], capture_output=True)
-
-        # Set wrong timeout in /etc/default/grub
-        with open('/etc/default/grub') as f:
-            grub_content = f.read()
         import re
         grub_content = re.sub(r'GRUB_TIMEOUT=\S+', f"GRUB_TIMEOUT={s['inject_timeout']}", grub_content)
-        with open('/etc/default/grub', 'w') as f:
+        with target_fs.open_text('/etc/default/grub', 'w') as f:
             f.write(grub_content)
 
         # Manipulate kernel parameter
@@ -571,14 +575,6 @@ class BootTroubleshootingTask(BaseTask):
         grub_cfg = '/boot/grub2/grub.cfg'
         _target_run(['grub2-mkconfig', '-o', grub_cfg], capture_output=True)
 
-        from tasks.troubleshooting import save_fault_state
-        save_fault_state(self.id, {
-            'orig_target': cur_target,
-            'orig_timeout_line': cur_timeout_line,
-            'added_param': s.get('add_param'),
-            'removed_param': s.get('remove_param'),
-            'grub_cfg': grub_cfg,
-        })
         return True, (f"Set target→{s['inject_target']}, timeout→{s['inject_timeout']}, "
                       f"kernel param changes applied")
 
@@ -587,7 +583,7 @@ class BootTroubleshootingTask(BaseTask):
         import re
         from tasks.troubleshooting import load_fault_state, clear_fault_state
 
-        state = load_fault_state()
+        state = load_fault_state(self.id)
         info = state.get('restore_info', {}) if state else {}
         orig_target = info.get('orig_target', 'multi-user.target')
         orig_timeout_line = info.get('orig_timeout_line', 'GRUB_TIMEOUT=5')
@@ -597,14 +593,10 @@ class BootTroubleshootingTask(BaseTask):
 
         _target_run(['systemctl', 'set-default', orig_target], capture_output=True)
 
-        with open('/etc/default/grub') as f:
-            content = f.read()
-        if orig_timeout_line:
-            content = re.sub(r'GRUB_TIMEOUT=\S+', orig_timeout_line.replace('GRUB_TIMEOUT=', 'GRUB_TIMEOUT=').split('=', 1)[1], content)
-            # simpler: just restore the whole line
-            content = re.sub(r'GRUB_TIMEOUT=\S+', orig_timeout_line, content)
-        with open('/etc/default/grub', 'w') as f:
-            f.write(content)
+        original = info.get('grub_content')
+        if original is None:
+            return False, "Original GRUB configuration not recorded; manual restore required"
+        target_fs.write_text('/etc/default/grub', original)
 
         if added_param:
             _target_run(['grubby', '--remove-args', added_param, '--update-kernel=ALL'], capture_output=True)
@@ -612,7 +604,7 @@ class BootTroubleshootingTask(BaseTask):
             _target_run(['grubby', '--args', removed_param, '--update-kernel=ALL'], capture_output=True)
 
         _target_run(['grub2-mkconfig', '-o', grub_cfg], capture_output=True)
-        clear_fault_state()
+        clear_fault_state(self.id)
         return True, "Restored original boot configuration"
 
     def validate(self):
@@ -786,39 +778,38 @@ class ValidateFstabTask(BaseTask):
     def inject_fault(self):
         from core.execution_target import run_compat as _target_run
 
-        with open('/etc/fstab') as f:
+        with target_fs.open_text('/etc/fstab') as f:
             current = f.read()
         if 'UUID=00000000-dead-beef-0000-badbadbad00' in current:
             return True, "fstab fault already active"
 
-        os.makedirs(self.NOFAIL_MOUNTPOINT, exist_ok=True)
+        target_fs.makedirs(self.NOFAIL_MOUNTPOINT, exist_ok=True)
 
         entries = (
             "UUID=00000000-dead-beef-0000-badbadbad00 /mnt/nonexistent xfs defaults 0 2\n"
             f"/dev/sdZ99 {self.NOFAIL_MOUNTPOINT} xfs defaults 0 0\n"
         )
-        with open('/etc/fstab', 'a') as f:
-            f.write(entries)
-
         from tasks.troubleshooting import save_fault_state
         save_fault_state(self.id, {})
+        with target_fs.open_text('/etc/fstab', 'a') as f:
+            f.write('\n' + entries)
         return True, "Added bad UUID entry and nofail-missing /backup entry to /etc/fstab"
 
     def restore_fault(self):
         try:
-            with open('/etc/fstab') as f:
+            with target_fs.open_text('/etc/fstab') as f:
                 lines = f.readlines()
             cleaned = [l for l in lines
                        if 'UUID=00000000-dead-beef-0000-badbadbad00' not in l
                        and '/dev/sdZ99' not in l]
-            with open('/etc/fstab', 'w') as f:
+            with target_fs.open_text('/etc/fstab', 'w') as f:
                 f.writelines(cleaned)
             try:
-                os.rmdir(self.NOFAIL_MOUNTPOINT)
+                target_fs.rmdir(self.NOFAIL_MOUNTPOINT)
             except OSError:
                 pass
             from tasks.troubleshooting import clear_fault_state
-            clear_fault_state()
+            clear_fault_state(self.id)
             return True, "Removed injected fstab entries"
         except Exception as e:
             return False, f"Restore error: {e}"
@@ -827,8 +818,14 @@ class ValidateFstabTask(BaseTask):
         checks = []
         score = 0
 
-        with open('/etc/fstab') as f:
-            fstab_lines = f.readlines()
+        try:
+            with target_fs.open_text('/etc/fstab') as f:
+                fstab_lines = f.readlines()
+        except OSError:
+            return ValidationResult(self.id, False, 0, self.points,
+                                    [ValidationCheck("fstab_readable", False, 0,
+                                                     "Unable to read fstab", max_points=self.points)])
+        fstab_lines = [line for line in fstab_lines if line.strip() and not line.lstrip().startswith('#')]
         fstab_text = ''.join(fstab_lines)
 
         # Check 1: bad UUID entry removed (4 pts)
@@ -859,10 +856,10 @@ class ValidateFstabTask(BaseTask):
         # nofail device.
         nofail_line = next((l for l in fstab_lines if '/dev/sdZ99' in l), None)
         backup_safe = (nofail_line is None or
-                       'nofail' in (nofail_line.split()[3] if len(nofail_line.split()) >= 4 else ''))
+                       'nofail' in (nofail_line.split()[3].split(',') if len(nofail_line.split()) >= 4 else []))
         bad_uuid_gone = 'UUID=00000000-dead-beef-0000-badbadbad00' not in fstab_text
-        r = execute_safe(['mount', '-a'])
-        if r.returncode == 0 or (bad_uuid_gone and backup_safe):
+        r = execute_safe(['findmnt', '--verify'])
+        if r.returncode == 0 and bad_uuid_gone and backup_safe:
             checks.append(ValidationCheck("mount_a_clean", True, 2,
                 message="No required mount fails (an absent 'nofail' device is skipped at boot)"))
             score += 2
@@ -880,7 +877,7 @@ class ValidateFstabTask(BaseTask):
         else:
             parts = nofail_line.split()
             options = parts[3] if len(parts) >= 4 else ''
-            if 'nofail' in options:
+            if 'nofail' in options.split(','):
                 checks.append(ValidationCheck("nofail_added", True, 4,
                     message=f"{self.NOFAIL_MOUNTPOINT} entry has 'nofail' — safe for missing device"))
                 score += 4
@@ -888,7 +885,7 @@ class ValidateFstabTask(BaseTask):
                 checks.append(ValidationCheck("nofail_added", False, 0, max_points=4,
                     message=f"{self.NOFAIL_MOUNTPOINT} entry still lacks 'nofail' — will block boot if device absent"))
 
-        return ValidationResult(self.id, score >= self.points * 0.6, score, self.points, checks)
+        return ValidationResult(self.id, all(check.passed for check in checks), score, self.points, checks)
 
 
 # ---------------------------------------------------------------------------
@@ -945,7 +942,7 @@ class AnalyzeBootTimeTask(BaseTask):
         total_points = 0
 
         # Check 1: File exists (2 points)
-        if not os.path.exists(self.output_file):
+        if not target_fs.exists(self.output_file):
             checks.append(ValidationCheck(
                 name="file_exists",
                 passed=False,
@@ -964,7 +961,7 @@ class AnalyzeBootTimeTask(BaseTask):
         total_points += 2
 
         try:
-            with open(self.output_file, 'r') as f:
+            with target_fs.open_text(self.output_file, 'r') as f:
                 content = f.read()
             content_lower = content.lower()
 
@@ -1091,7 +1088,7 @@ class ListBootEntriesTask(BaseTask):
         total_points = 0
 
         # Check 1: File exists (2 points)
-        if not os.path.exists(self.output_file):
+        if not target_fs.exists(self.output_file):
             checks.append(ValidationCheck(
                 name="file_exists",
                 passed=False,
@@ -1110,7 +1107,7 @@ class ListBootEntriesTask(BaseTask):
         total_points += 2
 
         try:
-            with open(self.output_file, 'r') as f:
+            with target_fs.open_text(self.output_file, 'r') as f:
                 content = f.read().lower()
 
             # Check 2: Contains kernel/boot info (4 points)
@@ -1199,7 +1196,7 @@ class SELinuxAutorelabelTask(BaseTask):
         checks = []
         total_points = 0
 
-        if os.path.exists('/.autorelabel'):
+        if target_fs.exists('/.autorelabel'):
             checks.append(ValidationCheck(
                 name="autorelabel_exists",
                 passed=True,
@@ -1288,7 +1285,7 @@ class RebuildInitramfsTask(BaseTask):
         initramfs_path = f"/boot/initramfs-{kernel_version}.img"
 
         # Check 1: initramfs file exists (4 points)
-        if os.path.exists(initramfs_path):
+        if target_fs.exists(initramfs_path):
             checks.append(ValidationCheck(
                 name="initramfs_exists",
                 passed=True,
@@ -1298,7 +1295,7 @@ class RebuildInitramfsTask(BaseTask):
             total_points += 4
 
             # Check 2: initramfs is readable / valid (4 points)
-            result = execute_safe(['lsinitrd', initramfs_path, '--list'])
+            result = execute_safe(['lsinitrd', initramfs_path])
             if result.success:
                 checks.append(ValidationCheck(
                     name="initramfs_valid",

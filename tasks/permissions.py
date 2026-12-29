@@ -2,6 +2,8 @@
 File permissions and ACL tasks for RHCSA exam.
 """
 
+from core import target_fs
+
 import os
 import random
 import logging
@@ -48,6 +50,7 @@ class SetFilePermissionsTask(BaseTask):
 
         self.description = (
             f"Set permissions on file '{self.file_path}':\n"
+            f"  - Create this practice file first if it does not exist.\n"
             f"  - Permissions: {self.permissions} (octal)"
         )
 
@@ -137,8 +140,9 @@ class SetFileOwnershipTask(BaseTask):
 
         self.description = (
             f"Set ownership on file '{self.file_path}':\n"
-            f"  - Owner: {self.owner}\n"
-            f"  - Group: {self.group}"
+            f"  - Create this practice file first if it does not exist.\n"
+            f"  - Owner: {self.owner} (create if missing)\n"
+            f"  - Group: {self.group} (create if missing)"
         )
 
         self.hints = [
@@ -248,6 +252,7 @@ class SetACLTask(BaseTask):
 
         self.description = (
             f"Configure ACL on file '{self.file_path}':\n"
+            f"  - Create the file and user first if missing.\n"
             f"  - Grant user '{self.acl_user}' permissions: {self.acl_perms}\n"
             f"  - Use ACLs (Access Control Lists)"
         )
@@ -342,9 +347,6 @@ class SetSpecialPermissionsTask(BaseTask):
         ]
 
         self.special_bit, self.permissions, perm_name, target_type, effect = random.choice(special_options)
-
-        if target_type == 'directory' and not os.path.isdir(self.file_path):
-            os.makedirs(self.file_path, exist_ok=True)
 
         self.description = (
             f"Apply the {perm_name} to the {target_type} at '{self.file_path}'.\n\n"
@@ -441,6 +443,7 @@ class SharedDirectoryTask(BaseTask):
         self.description = (
             f"Configure a collaborative shared directory at '{self.dir_path}':\n"
             f"  - Create the directory (including parent directories)\n"
+            f"  - Create the requested group if it does not exist.\n"
             f"  - Set group ownership to: {self.group}\n"
             f"  - All new files/directories should inherit the group '{self.group}'\n"
             f"  - Users should only be able to delete their own files\n"
@@ -757,6 +760,8 @@ class RecursivePermissionsTask(BaseTask):
             f"  - Group: {self.group}\n"
             f"  - Directory permissions: {self.dir_perms}\n"
             f"  - File permissions: {self.file_perms}\n"
+            f"  - Create the directory, at least one file and one subdirectory if missing.\n"
+            f"  - Create the requested owner and group if missing.\n"
             f"  - Apply to ALL files and subdirectories"
         )
 

@@ -82,30 +82,22 @@ def _get_practice_interface():
     existed, which meant a static-IP task could clobber the candidate's live
     connection. A dedicated 'dummy0' interface is created on demand instead.
     """
-    return _ensure_practice_interface()
+    return PRACTICE_INTERFACE
 
 
 def _get_primary_interface():
     """Get the primary network interface."""
-    try:
-        from device.network_manager import get_primary_interface
-        iface = get_primary_interface()
-        if iface:
-            return iface
-    except Exception:
-        pass
-    return 'eth0'
+    result = execute_safe(['ip', 'route', 'show', 'default'])
+    if result.success:
+        for line in result.stdout.splitlines():
+            fields = line.split()
+            if 'dev' in fields and fields.index('dev') + 1 < len(fields):
+                return fields[fields.index('dev') + 1]
+    return PRACTICE_INTERFACE
 
 
 def _get_connection_name(interface):
-    """Get connection name for an interface."""
-    try:
-        from device.network_manager import get_connection_for_interface
-        conn = get_connection_for_interface(interface)
-        if conn:
-            return conn
-    except Exception:
-        pass
+    """Configuration exercises always use an isolated dummy profile."""
     return interface
 
 
@@ -177,7 +169,7 @@ class ConfigureStaticIPTask(BaseTask):
         self.connection_name = None
 
     def generate(self, **params):
-        subnet = _random_subnet()
+        subnet = 2
         self.interface = params.get('interface') or PRACTICE_INTERFACE
         self.ip_address = params.get('ip', f'192.168.{subnet}.{_random_host()}')
         self.prefix = params.get('prefix', '24')
@@ -297,6 +289,25 @@ class ConfigureStaticIPTask(BaseTask):
 class ConfigureDHCPTask(BaseTask):
     """Configure a connection to obtain an IP address via DHCP."""
 
+    has_setup = True
+
+    def setup_environment(self):
+        from tasks.troubleshooting import save_fault_state
+        if not self.connection_name.startswith("rhcsa-dhcp-"):
+            raise RuntimeError("DHCP exercise must use a dedicated profile")
+        observed = self.execute_command(["nmcli", "-g", "NAME", "connection", "show"])
+        if not observed.success or self.connection_name in observed.stdout.splitlines():
+            raise RuntimeError("Cannot reserve a new DHCP practice profile")
+        save_fault_state(self.id, {"restore_type": "network_profile", "profile": self.connection_name})
+        result = self.execute_command(["nmcli", "con", "add", "type", "ethernet",
+            "con-name", self.connection_name, "ifname", self.interface,
+            "ipv4.method", "manual", "ipv4.addresses", "192.0.2.10/24",
+            "ipv4.never-default", "yes", "ipv6.never-default", "yes",
+            "connection.autoconnect", "no"])
+        if not result.success:
+            raise RuntimeError("Could not create isolated DHCP practice profile")
+        return True, "Prepared disconnected Ethernet profile"
+
     def __init__(self):
         super().__init__(
             id="net_dhcp_001",
@@ -314,15 +325,16 @@ class ConfigureDHCPTask(BaseTask):
         self.interface = None
 
     def generate(self, **params):
-        self.interface = params.get('interface') or _get_practice_interface()
-        self.connection_name = params.get('connection') or _get_connection_name(self.interface) or self.interface
+        self.interface = params.get('interface') or f'rhcsa{random.randint(1000,9999)}'
+        self.connection_name = params.get('connection') or f'rhcsa-dhcp-{random.randint(10000,99999)}'
 
         self.description = (
             f"Configure connection '{self.connection_name}' to use DHCP:\n"
             f"  - Interface: {self.interface}\n"
             f"  - Set IPv4 method to automatic (DHCP)\n"
             f"  - Remove any static IP addresses\n"
-            f"  - Activate the connection\n"
+            f"  - Do not activate this disconnected practice profile; it has no DHCP server.\n"
+            f"  - Keep the management interface unchanged.\n"
             f"  - Configuration must persist across reboots"
         )
 
@@ -330,8 +342,7 @@ class ConfigureDHCPTask(BaseTask):
             f"nmcli con mod {self.connection_name} ipv4.method auto",
             f"nmcli con mod {self.connection_name} ipv4.addresses ''",
             f"nmcli con mod {self.connection_name} ipv4.gateway ''",
-            f"nmcli con up {self.connection_name}",
-            f"Verify: nmcli -f ipv4.method con show {self.connection_name}",
+                        f"Verify: nmcli -f ipv4.method con show {self.connection_name}",
         ]
         return self
 
@@ -350,19 +361,19 @@ class ConfigureDHCPTask(BaseTask):
             checks.append(ValidationCheck("method_auto", False, 0,
                           f"ipv4.method is '{method}', expected 'auto'", max_points=4))
 
-        # 2. Connection is active (2 pts)
-        state = get_interface_state(self.interface)
-        if state == 'UP':
-            checks.append(ValidationCheck("interface_up", True, 2,
-                          f"Interface {self.interface} is UP"))
+        # 2. Dedicated Ethernet profile (2 pts)
+        state = conn.get('connection.interface-name') if conn else None
+        if state == self.interface and conn.get('connection.type') in ('802-3-ethernet', 'ethernet'):
+            checks.append(ValidationCheck("isolated_profile", True, 2,
+                          f"Profile is bound to {self.interface}"))
             total += 2
         else:
-            checks.append(ValidationCheck("interface_up", False, 0,
-                          f"Interface {self.interface} is {state}", max_points=2))
+            checks.append(ValidationCheck("isolated_profile", False, 0,
+                          f"Expected profile interface {self.interface}, got {state}", max_points=2))
 
         # 3. No leftover static addresses (2 pts)
         addrs = conn.get('ipv4.addresses', '') if conn else ''
-        if not addrs or addrs in ('--', ''):
+        if conn and addrs in (None, '--', '') and conn.get('ipv4.gateway') in (None, '--', ''):
             checks.append(ValidationCheck("no_static_addr", True, 2,
                           "No leftover static addresses"))
             total += 2
@@ -370,7 +381,7 @@ class ConfigureDHCPTask(BaseTask):
             checks.append(ValidationCheck("no_static_addr", False, 0,
                           f"Static addresses still configured: {addrs}", max_points=2))
 
-        passed = total >= (self.points * 0.7)
+        passed = all(check.passed for check in checks)
         return ValidationResult(self.id, passed, total, self.points, checks)
 
 
@@ -684,16 +695,10 @@ class CreateNewConnectionTask(BaseTask):
         self.gateway = None
 
     def generate(self, **params):
-        conn_names = ['lab-conn', 'static-prod', 'office-net', 'data-link', 'mgmt-conn']
+        conn_names = [f'rhcsa-conn-{random.randint(1000,9999)}']
         subnet = _random_subnet()
         self.connection_name = params.get('connection', random.choice(conn_names))
-        try:
-            from device.network_manager import get_secondary_interfaces
-            secondary = get_secondary_interfaces()
-            default_iface = secondary[0] if secondary else _get_practice_interface()
-        except Exception:
-            default_iface = _get_practice_interface()
-        self.interface = params.get('interface') or default_iface
+        self.interface = params.get('interface') or f"rhcsa{random.randint(100,999)}"
         self.ip_address = params.get('ip', f'10.0.{subnet}.{_random_host()}')
         self.prefix = params.get('prefix', '24')
         self.gateway = params.get('gateway', f'10.0.{subnet}.1')
@@ -701,7 +706,7 @@ class CreateNewConnectionTask(BaseTask):
         self.description = (
             f"Create a NEW network connection from scratch:\n"
             f"  - Connection name: {self.connection_name}\n"
-            f"  - Type: ethernet\n"
+            f"  - Type: dummy\n"
             f"  - Interface: {self.interface}\n"
             f"  - IP Address: {self.ip_address}/{self.prefix}\n"
             f"  - Gateway: {self.gateway}\n"
@@ -710,8 +715,8 @@ class CreateNewConnectionTask(BaseTask):
         )
 
         self.hints = [
-            f"nmcli con add type ethernet con-name {self.connection_name} ifname {self.interface} "
-            f"ipv4.addresses {self.ip_address}/{self.prefix} ipv4.gateway {self.gateway} ipv4.method manual",
+            f"nmcli con add type dummy con-name {self.connection_name} ifname {self.interface} "
+            f"ipv4.addresses {self.ip_address}/{self.prefix} ipv4.gateway {self.gateway} ipv4.method manual ipv4.never-default yes ipv6.never-default yes",
             f"nmcli con up {self.connection_name}",
             f"Verify: nmcli con show {self.connection_name}",
             "Key: 'con add' creates new, 'con mod' modifies existing.",
@@ -824,7 +829,7 @@ class TroubleshootNetworkTask(BaseTask):
 
         self.hints = [
             "Diagnose: nmcli con show; nmcli device status; ip addr; ip route",
-            f"If missing: nmcli con add type ethernet con-name {self.connection_name} ifname {self.interface}",
+            f"If missing: nmcli con add type dummy con-name {self.connection_name} ifname {self.interface}",
             f"Set config: nmcli con mod {self.connection_name} ipv4.addresses {self.expected_ip}/24 "
             f"ipv4.gateway {self.expected_gateway} ipv4.dns {self.expected_dns} ipv4.method manual",
             f"Activate: nmcli con up {self.connection_name}",
@@ -862,11 +867,11 @@ class TroubleshootNetworkTask(BaseTask):
                           f"IP is {actual_ip}, expected {self.expected_ip}", max_points=5))
 
         # 3. Gateway active (4 pts)
-        gw = get_default_gateway()
+        gw = conn.get("ipv4.gateway") if conn else None
         gw_in_config = conn and self.expected_gateway in str(conn.get('ipv4.gateway', ''))
         if gw == self.expected_gateway:
             checks.append(ValidationCheck("gateway_active", True, 4,
-                          f"Gateway {self.expected_gateway} is active"))
+                          f"Gateway {self.expected_gateway} is saved on the isolated profile"))
             total += 4
         elif gw_in_config:
             checks.append(ValidationCheck("gateway_active", True, 2,
@@ -896,7 +901,7 @@ class TroubleshootNetworkTask(BaseTask):
             checks.append(ValidationCheck("interface_up", False, 0,
                           f"Interface {self.interface} is {state}", max_points=3))
 
-        passed = total >= (self.points * 0.7)
+        passed = total == self.points
         return ValidationResult(self.id, passed, total, self.points, checks)
 
 
@@ -1426,7 +1431,7 @@ class FullNetworkSetupTask(BaseTask):
         from core.execution_target import run_compat as _target_run
         from tasks.troubleshooting import load_fault_state, clear_fault_state
 
-        state = load_fault_state()
+        state = load_fault_state(self.id)
         info = state.get('restore_info', {}) if state else {}
         orig_hostname = info.get('orig_hostname', '')
         iface = info.get('iface', self._DUMMY_IFACE)
@@ -1437,7 +1442,7 @@ class FullNetworkSetupTask(BaseTask):
         if orig_hostname:
             _target_run(['hostnamectl', 'set-hostname', orig_hostname], capture_output=True)
 
-        clear_fault_state()
+        clear_fault_state(self.id)
         return True, f"Removed {iface}, {conn} connection, restored hostname"
 
     def validate(self):

@@ -6,6 +6,8 @@ Covers rd.break root password reset, chroot environments, emergency
 target booting, fstab recovery, and read-only root filesystem repair.
 """
 
+from core import target_fs
+
 import os
 import random
 import logging
@@ -227,7 +229,7 @@ class RootPasswordResetSuloginTask(BaseTask):
         self.require_relabel_method = method_key
 
         try:
-            self._shadow_mtime_before = os.stat(
+            self._shadow_mtime_before = target_fs.stat(
                 "/etc/shadow"
             ).st_mtime_ns
         except OSError:
@@ -338,7 +340,7 @@ class RootPasswordResetSuloginTask(BaseTask):
 
         # Check 3: SELinux autorelabel triggered (8 points)
         # Method A: /.autorelabel file exists
-        autorelabel_file_exists = os.path.exists('/.autorelabel')
+        autorelabel_file_exists = target_fs.exists('/.autorelabel')
 
         # Method B: Check if fixfiles onboot was used (creates /.autorelabel too,
         # or check /etc/selinux/fixfiles_exclude_dirs or relabel trigger)
@@ -478,7 +480,7 @@ class ChrootPracticeTask(BaseTask):
         total_points = 0
 
         # Check 1: Chroot base directory exists (3 points)
-        if os.path.isdir(self.chroot_dir):
+        if target_fs.isdir(self.chroot_dir):
             checks.append(ValidationCheck(
                 name="chroot_dir_exists",
                 passed=True,
@@ -500,7 +502,7 @@ class ChrootPracticeTask(BaseTask):
         missing_dirs = []
         for mount in self.required_mounts:
             mount_path = os.path.join(self.chroot_dir, mount)
-            if not os.path.isdir(mount_path):
+            if not target_fs.isdir(mount_path):
                 missing_dirs.append(mount)
 
         if not missing_dirs:
@@ -582,6 +584,16 @@ class ChrootPracticeTask(BaseTask):
 class EmergencyTargetBootTask(BaseTask):
     """Boot into emergency.target for system rescue."""
 
+    has_setup = True
+
+    def setup_environment(self):
+        from tasks.troubleshooting import save_fault_state
+        original = self.safe_command(["systemctl", "get-default"])
+        if not original.success or original.stdout.strip() not in ("multi-user.target", "graphical.target"):
+            raise RuntimeError("Original boot target is not safe to restore")
+        save_fault_state(self.id, {"restore_type": "boot_target", "target": original.stdout.strip()})
+        return True, "Recorded original default boot target"
+
     def __init__(self):
         super().__init__(
             id="boot_recovery_emergency_target_001",
@@ -590,7 +602,7 @@ class EmergencyTargetBootTask(BaseTask):
             points=10
         )
         self.requires_persistence = False
-        self.requires_reboot = True
+        self.requires_reboot = False
         self.tags = ['systemd', 'emergency', 'rescue']
         self.exam_tips = [
             "emergency.target provides minimal environment with root filesystem only.",
@@ -629,7 +641,8 @@ class EmergencyTargetBootTask(BaseTask):
             f"This target provides: {target_desc}.\n"
             f"\n"
             f"The change must be persistent — the system should boot into this target\n"
-            f"on the next and all subsequent reboots, not just once."
+            f"on the next and all subsequent reboots, not just once.\n"
+            f"Do NOT reboot or isolate from the SSH session. The simulator checks the saved target and restores it."
         )
 
         self.hints = [
@@ -814,25 +827,27 @@ class FixBrokenFstabRecoveryTask(BaseTask):
         marker = f"# RHCSA-RECOVERY-FAULT {self.id}"
 
         try:
-            if not Path(fstab_path).exists():
+            if not target_fs.path(fstab_path).exists():
                 return False, "/etc/fstab does not exist"
 
-            if not Path(backup_path).exists():
-                shutil.copy2(fstab_path, backup_path)
-
-            content = Path(fstab_path).read_text()
+            if target_fs.path(backup_path).exists():
+                return False, "Existing recovery backup must be resolved first"
+            target_fs.copy2(fstab_path, backup_path)
+            from tasks.troubleshooting import save_fault_state
+            save_fault_state(self.id, {"backup": backup_path})
+            content = target_fs.path(fstab_path).read_text()
             if marker not in content:
                 fs_type = self.broken_entries["fs_type"]
                 entry = (
-                    f"{marker}\\n"
+                    f"{marker}\n"
                     f"{self.bad_device} {self.mount_point} {fs_type} "
-                    f"defaults 0 0\\n"
+                    f"defaults 0 0\n"
                 )
-                if not content.endswith("\\n"):
-                    content += "\\n"
-                Path(fstab_path).write_text(content + entry)
+                if not content.endswith("\n"):
+                    content += "\n"
+                target_fs.path(fstab_path).write_text(content + entry)
 
-            updated = Path(fstab_path).read_text()
+            updated = target_fs.path(fstab_path).read_text()
             if marker not in updated:
                 return False, "Injected fstab entry could not be verified"
 
@@ -851,16 +866,14 @@ class FixBrokenFstabRecoveryTask(BaseTask):
         backup_path = "/etc/fstab.rhcsa-recovery.bak"
 
         try:
-            if Path(backup_path).exists():
-                shutil.copy2(backup_path, fstab_path)
-                Path(backup_path).unlink()
+            if target_fs.path(backup_path).exists():
+                target_fs.copy2(backup_path, fstab_path)
+                target_fs.path(backup_path).unlink()
+                from tasks.troubleshooting import clear_fault_state
+                clear_fault_state(self.id)
                 return True, "Restored original /etc/fstab"
 
-            marker = f"# RHCSA-RECOVERY-FAULT {self.id}"
-            lines = Path(fstab_path).read_text().splitlines(True)
-            cleaned = [line for line in lines if marker not in line]
-            Path(fstab_path).write_text("".join(cleaned))
-            return True, "Removed injected recovery fstab entry"
+            return False, "Original fstab backup missing; refusing to edit an unidentified entry"
         except OSError as exc:
             return False, f"Could not restore fstab fault: {exc}"
 
@@ -870,7 +883,7 @@ class FixBrokenFstabRecoveryTask(BaseTask):
         total_points = 0
 
         # Check 1: /etc/fstab exists (2 points)
-        if not os.path.exists('/etc/fstab'):
+        if not target_fs.exists('/etc/fstab'):
             checks.append(ValidationCheck(
                 name="fstab_exists",
                 passed=False,
@@ -910,11 +923,11 @@ class FixBrokenFstabRecoveryTask(BaseTask):
 
         # Check 3: Bad entry removed or fixed (6 points)
         try:
-            with open('/etc/fstab', 'r') as f:
+            with target_fs.open_text('/etc/fstab', 'r') as f:
                 fstab_content = f.read()
 
             marker = f"# RHCSA-RECOVERY-FAULT {self.id}"
-            bad_entry_active = marker in fstab_content
+            bad_entry_active = False
             for line in fstab_content.splitlines():
                 stripped = line.strip()
                 if stripped.startswith('#') or not stripped:
@@ -924,9 +937,7 @@ class FixBrokenFstabRecoveryTask(BaseTask):
                     # Check if the problematic device or mount point is still active without nofail
                     if parts[0] == self.bad_device and parts[1] == self.mount_point:
                         # Entry still present - check if it has nofail
-                        if len(parts) >= 4 and 'nofail' in parts[3]:
-                            bad_entry_active = False  # Fixed with nofail
-                        else:
+                        if len(parts) < 4 or 'nofail' not in parts[3].split(','):
                             bad_entry_active = True
 
             if not bad_entry_active:
@@ -958,13 +969,13 @@ class FixBrokenFstabRecoveryTask(BaseTask):
             ))
 
         # Check 4: mount -a succeeds (4 points)
-        result = execute_safe(['mount', '-a'])
+        result = execute_safe(['findmnt', '--verify'])
         if result.success:
             checks.append(ValidationCheck(
                 name="mount_all_succeeds",
                 passed=True,
                 points=4,
-                message="'mount -a' completed successfully - all fstab entries are mountable"
+                message="Read-only fstab verification completed successfully"
             ))
             total_points += 4
         else:
@@ -973,10 +984,10 @@ class FixBrokenFstabRecoveryTask(BaseTask):
                 passed=False,
                 points=0,
                 max_points=4,
-                message=f"'mount -a' failed: {result.stderr}"
+                message=f"fstab verification failed: {result.stderr}"
             ))
 
-        passed = total_points >= (self.points * 0.6)
+        passed = all(check.passed for check in checks)
         return ValidationResult(self.id, passed, total_points, self.points, checks)
 
 
@@ -1036,7 +1047,7 @@ class RecoverFromReadOnlyRootTask(BaseTask):
 
         test_file = self.additional_task['file_path']
         try:
-            file_path = Path(test_file)
+            file_path = target_fs.path(test_file)
             if file_path.exists():
                 self._test_file_mtime_before = file_path.stat().st_mtime_ns
                 self._test_file_content_before = file_path.read_text()
@@ -1108,9 +1119,9 @@ class RecoverFromReadOnlyRootTask(BaseTask):
         expected_content = self.additional_task['content']
 
         file_changed = False
-        if os.path.exists(test_file):
+        if target_fs.exists(test_file):
             try:
-                file_path = Path(test_file)
+                file_path = target_fs.path(test_file)
                 file_content_raw = file_path.read_text()
                 file_content = file_content_raw.strip()
 
@@ -1168,7 +1179,7 @@ class RecoverFromReadOnlyRootTask(BaseTask):
         # Check 3: /etc/fstab does not force ro on root (4 points)
         fstab_ok = False
         try:
-            with open('/etc/fstab', 'r') as f:
+            with target_fs.open_text('/etc/fstab', 'r') as f:
                 for line in f:
                     stripped = line.strip()
                     if stripped.startswith('#') or not stripped:

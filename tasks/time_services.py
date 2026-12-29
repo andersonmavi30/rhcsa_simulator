@@ -2,6 +2,8 @@
 Time services tasks for RHCSA exam (chrony, timedatectl).
 """
 
+from core import target_fs
+
 import random
 import logging
 from tasks.base import BaseTask
@@ -24,7 +26,7 @@ def _snapshot_chrony_conf():
     Stored in the fault state so teardown puts the file back exactly as it
     was before the candidate edited it."""
     try:
-        with open('/etc/chrony.conf') as f:
+        with target_fs.open_text('/etc/chrony.conf') as f:
             return f.read()
     except OSError:
         return None
@@ -55,12 +57,12 @@ def _inject_time_sync_fault(task_id):
     return info, "Stopped/disabled chronyd and turned NTP off"
 
 
-def _restore_time_sync_fault(info):
+def _restore_time_sync_fault(task_id, info):
     """Restore chronyd/NTP to the state captured by _inject_time_sync_fault."""
     from tasks.troubleshooting import _restore_time_sync, clear_fault_state
     msgs = []
     _restore_time_sync(info or {}, msgs)
-    clear_fault_state()
+    clear_fault_state(task_id)
     return '; '.join(msgs)
 
 
@@ -193,7 +195,7 @@ class ConfigureChronydTask(BaseTask):
         return True, msg
 
     def restore_fault(self):
-        return True, _restore_time_sync_fault(self._fault_info)
+        return True, _restore_time_sync_fault(self.id, self._fault_info)
 
     def validate(self):
         """Validate chrony configuration."""
@@ -330,7 +332,7 @@ class EnableNTPSyncTask(BaseTask):
         return True, msg
 
     def restore_fault(self):
-        return True, _restore_time_sync_fault(self._fault_info)
+        return True, _restore_time_sync_fault(self.id, self._fault_info)
 
     def validate(self):
         checks = []
@@ -423,7 +425,7 @@ class SetSystemDateTask(BaseTask):
         # Resets the clock to (captured wall clock + elapsed monotonic time),
         # then re-enables NTP sync so a reachable server fine-corrects it.
         _restore_time_sync(state.get('restore_info') or {}, msgs)
-        clear_fault_state()
+        clear_fault_state(self.id)
         return True, '; '.join(msgs) or "Re-enabled NTP sync"
 
     def validate(self):
@@ -516,7 +518,7 @@ class ConfigureNTPPoolTask(BaseTask):
         return True, "Snapshotted time-sync configuration for session cleanup"
 
     def restore_fault(self):
-        return True, _restore_time_sync_fault(self._fault_info)
+        return True, _restore_time_sync_fault(self.id, self._fault_info)
 
     def generate(self, **params):
         """Generate NTP pool configuration task."""

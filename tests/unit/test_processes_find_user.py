@@ -79,6 +79,7 @@ class TestValidateCount:
         task = FindProcessByUserTask().generate(
             username="pracproc", action="count", output=str(tmp_path / "missing.txt")
         )
+        task._process_fixture_ready = True
         with patch("tasks.processes.execute_safe", return_value=_pgrep_result(["1", "2", "3"])):
             result = task.validate()
         assert result.passed is False
@@ -90,6 +91,7 @@ class TestValidateCount:
         task = FindProcessByUserTask().generate(
             username="pracproc", action="count", output=str(out)
         )
+        task._process_fixture_ready = True
         with patch("tasks.processes.execute_safe", return_value=_pgrep_result(["1", "2", "3"])):
             result = task.validate()
         assert result.passed is False
@@ -102,6 +104,7 @@ class TestValidateCount:
         task = FindProcessByUserTask().generate(
             username="pracproc", action="count", output=str(out)
         )
+        task._process_fixture_ready = True
         with patch("tasks.processes.execute_safe", return_value=_pgrep_result(["1", "2", "3"])):
             result = task.validate()
         assert result.passed is True
@@ -113,6 +116,7 @@ class TestValidateCount:
         task = FindProcessByUserTask().generate(
             username="pracproc", action="count", output=str(out)
         )
+        task._process_fixture_ready = True
         with patch("tasks.processes.execute_safe", return_value=_pgrep_result([])):
             result = task.validate()
         assert result.passed is True
@@ -122,6 +126,7 @@ class TestValidateCount:
 class TestValidateKill:
     def test_passes_when_no_processes_remain(self):
         task = FindProcessByUserTask().generate(username="pracproc", action="kill")
+        task._process_fixture_ready = True
         empty = ExecutionResult(returncode=1, stdout="", stderr="", success=False)
         with patch("tasks.processes.execute_safe", return_value=empty):
             result = task.validate()
@@ -130,6 +135,7 @@ class TestValidateKill:
 
     def test_fails_when_processes_remain(self):
         task = FindProcessByUserTask().generate(username="pracproc", action="kill")
+        task._process_fixture_ready = True
         with patch("tasks.processes.execute_safe", return_value=_pgrep_result(["1", "2"])):
             result = task.validate()
         assert result.passed is False

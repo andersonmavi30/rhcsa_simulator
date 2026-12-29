@@ -323,6 +323,11 @@ class SafeCommandExecutor:
             subcommand = command[1]
 
             # Allow only read-only DNF/YUM group queries.
+            if subcommand == '--showduplicates':
+                if len(command) != 4 or command[2] != 'list' or command[3].startswith('-'):
+                    raise SecurityError("dnf --showduplicates is allowed only for package listing")
+                return
+
             if subcommand == "group":
                 if len(command) < 3:
                     raise SecurityError(
@@ -451,6 +456,38 @@ class SafeCommandExecutor:
             expected = '-s' if base_cmd == 'cmp' else '-qr'
             if len(command) != 5 or command[1:3] != [expected, '--']:
                 raise SecurityError(f"{base_cmd} is only allowed for read-only comparisons")
+
+        elif base_cmd == 'mount':
+            if len(command) != 1:
+                raise SecurityError("mount validation is restricted to listing existing mounts")
+
+        elif base_cmd == 'grubby':
+            if len(command) != 2 or not command[1].startswith('--info='):
+                raise SecurityError("grubby is only allowed for read-only kernel entry queries")
+
+        elif base_cmd == 'tar':
+            if len(command) != 3 or command[1] != '-tf' or not command[2].startswith('/'):
+                raise SecurityError("tar is only allowed to list an archive")
+
+        elif base_cmd == 'restorecon':
+            if len(command) != 3 or command[1] != '-Rvn':
+                raise SecurityError("restorecon is only allowed in dry-run mode")
+
+        elif base_cmd == 'curl':
+            if command[1:] != ['-s', '-o', '/dev/null', '-w', '%{http_code}', 'http://localhost']:
+                raise SecurityError("curl is only allowed to probe localhost HTTP status")
+
+        elif base_cmd == 'uname':
+            if command[1:] != ['-r']:
+                raise SecurityError("uname is only allowed to report the kernel release")
+
+        elif base_cmd == 'lsinitrd':
+            if len(command) != 2 or not re.fullmatch(r'/boot/initramfs-[A-Za-z0-9_.+\-]+\.img', command[1]):
+                raise SecurityError("lsinitrd is only allowed to inspect a boot initramfs")
+
+        elif base_cmd == 'tuned-adm':
+            if command[1:] not in (['active'], ['list']):
+                raise SecurityError("tuned-adm is only allowed to report profiles")
 
         elif base_cmd == 'sshd':
             if '-t' not in command and '-T' not in command:

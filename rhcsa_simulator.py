@@ -393,28 +393,20 @@ def main():
 
         TaskRegistry.initialize()
 
-        print(f"\n{settings.APP_NAME} v{settings.VERSION}")
-        print(
-            f"Available categories "
-            f"({TaskRegistry.get_task_count()} tasks total):\n"
-        )
-
-        for domain_num in sorted(settings.EXAM_DOMAINS.keys()):
-            domain_name = settings.EXAM_DOMAINS[domain_num]
-            domain_cats = [
-                cat
-                for cat, dom in settings.CATEGORY_TO_DOMAIN.items()
-                if dom == domain_num
-                and cat in TaskRegistry.get_all_categories()
-            ]
-
+        version = settings.get_exam_version()
+        print(f"\nRHCSA EX200 v{version} Exam Simulator v{settings.VERSION}")
+        categories = TaskRegistry.categories_in_scope(version)
+        counts = {cat: sum(TaskRegistry.in_scope(cls, version)
+                           for cls in TaskRegistry.get_tasks_by_category(cat))
+                  for cat in categories}
+        print(f"Available categories ({sum(counts.values())} tasks total):\n")
+        for domain_num, domain_name in sorted(settings.exam_domains(version).items()):
+            domain_cats = [cat for cat in categories
+                           if settings.CATEGORY_TO_DOMAIN.get(cat) == domain_num and counts[cat]]
             if domain_cats:
                 print(f"  Domain {domain_num}: {domain_name}")
-
                 for cat in sorted(domain_cats):
-                    count = TaskRegistry.get_task_count(cat)
-                    print(f"    {cat}: {count} tasks")
-
+                    print(f"    {cat}: {counts[cat]} tasks")
                 print()
 
         return 0
@@ -585,7 +577,7 @@ def main():
 
             TaskRegistry.initialize()
 
-            if args.learn in TaskRegistry.get_all_categories():
+            if args.learn in TaskRegistry.categories_in_scope():
                 run_learn_mode(
                     category=args.learn,
                     gui_port=args.gui,
@@ -608,7 +600,7 @@ def main():
 
         TaskRegistry.initialize()
 
-        if args.practice in TaskRegistry.get_all_categories():
+        if args.practice in TaskRegistry.categories_in_scope():
             from core.practice import PracticeSession
 
             session = PracticeSession(
