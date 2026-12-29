@@ -115,7 +115,6 @@ def test_corrupt_link_cannot_fall_back_to_controller(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="Invalid practice VM registration"):
         target_for_task(ConfigureRepoTask())
 
-
 def test_nfs_only_registration_does_not_route_normal_tasks_to_server(monkeypatch):
     from core import lab_machine, task_gui
     from core.execution_target import target_for_task
@@ -127,3 +126,58 @@ def test_nfs_only_registration_does_not_route_normal_tasks_to_server(monkeypatch
         task.set_execution_target(*target_for_task(task))
         assert task.vm_id == "vm1" and not task.execution_target.is_remote
         assert task_gui._target_host(task) != "nfs.fixture.invalid"
+
+
+@patch("validators.safe_executor.subprocess.run")
+@patch("core.execution_target.subprocess.run")
+@patch("core.lab_machine.run")
+def test_network_state_snapshot_and_restore_on_vm2(
+    mock_lab_run,
+    mock_target_local_run,
+    mock_executor_local_run,
+):
+    from core.execution_target import use_execution_target
+    from core.task_env import preserve_network_state
+    from tasks.networking import CreateNewConnectionTask
+
+    snapshot_out = (
+        "ens192:11111111-2222-3333-4444-555555555555:802-3-ethernet:ens192:yes:10.10.30.17/27:10.10.30.1:10.10.30.1\n"
+        "lo:99999999-8888-7777-6666-555555555555:loopback:lo:yes:127.0.0.1/8::\n"
+    )
+    mock_lab_run.return_value = (0, snapshot_out)
+
+    task = CreateNewConnectionTask().generate(connection="office-net")
+    assert task.requires_network_restore is True
+
+    target = lab_target("10.10.30.17", name="vm2")
+    task.set_execution_target(target, "vm2")
+
+    with use_execution_target(target):
+        with pytest.raises(RuntimeError, match="boom"):
+            with preserve_network_state(task) as snap:
+                assert "ens192" in snap
+                raise RuntimeError("boom")
+
+    commands = [tuple(shlex.split(call[0][0])) for call in mock_lab_run.call_args_list]
+    assert commands[0] == (
+        "nmcli", "-t", "-f",
+        "NAME,UUID,TYPE,DEVICE,ACTIVE,IP4.ADDRESS,IP4.GATEWAY,IP4.DNS",
+        "connection", "show",
+    )
+    assert ("nmcli", "connection", "down", "office-net") in commands
+    assert ("nmcli", "connection", "delete", "office-net") in commands
+    assert ("nmcli", "connection", "up", "ens192") in commands
+    mock_target_local_run.assert_not_called()
+    mock_executor_local_run.assert_not_called()
+
+    # Direct teardown_environment also cleans up the profile and reactivates ens192.
+    mock_lab_run.reset_mock()
+    task._network_snapshot = snapshot_out
+    with use_execution_target(target):
+        ok, _ = task.teardown_environment()
+    assert ok is True
+    td_commands = [tuple(shlex.split(call[0][0])) for call in mock_lab_run.call_args_list]
+    assert ("nmcli", "connection", "down", "office-net") in td_commands
+    assert ("nmcli", "connection", "delete", "office-net") in td_commands
+    assert ("nmcli", "connection", "up", "ens192") in td_commands
+    assert task._network_snapshot is None

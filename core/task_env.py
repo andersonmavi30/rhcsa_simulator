@@ -11,10 +11,87 @@ next one.
 Nothing new is invented here; it just calls the same functions exam.py uses.
 """
 
+import contextlib
 import logging
+import re
 from utils import formatters as fmt
 
 logger = logging.getLogger(__name__)
+
+
+def _parse_nmcli_connections(snapshot):
+    """Parse terse nmcli connection show output into (all_names, active_names)."""
+    all_names = []
+    active_names = []
+    for raw_line in (snapshot or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        fields = [
+            part.replace(r"\:", ":")
+            for part in re.split(r"(?<!\\):", line)
+        ]
+        if len(fields) < 5:
+            continue
+        name = fields[0].strip()
+        device = fields[3].strip()
+        active = fields[4].strip().lower() == "yes"
+        if not name:
+            continue
+        if name not in all_names:
+            all_names.append(name)
+        if active and device and device != "--" and name not in active_names:
+            active_names.append(name)
+    return all_names, active_names
+
+
+def snapshot_network_state():
+    """Capture NetworkManager connections on the active execution target."""
+    from validators.safe_executor import execute_safe
+
+    result = execute_safe([
+        "nmcli", "-t", "-f",
+        "NAME,UUID,TYPE,DEVICE,ACTIVE,IP4.ADDRESS,IP4.GATEWAY,IP4.DNS",
+        "connection", "show",
+    ])
+    return result.stdout if result.success else ""
+
+
+def restore_network_state(snapshot=None, created_connections=None, restore_connections=None):
+    """Deactivate/remove practice profiles and restore original active connections.
+
+    Uses run_on_active_target() because nmcli down/delete/up are mutating
+    operations rejected by the read-only SafeCommandExecutor allowlist.
+    """
+    from core.execution_target import run_on_active_target
+
+    baseline_all, baseline_active = _parse_nmcli_connections(snapshot)
+    to_restore = list(restore_connections or baseline_active)
+
+    to_remove = []
+    for name in (created_connections or []):
+        if name and name not in to_restore and name not in to_remove:
+            to_remove.append(name)
+
+    for name in to_remove:
+        run_on_active_target(["nmcli", "connection", "down", name])
+        run_on_active_target(["nmcli", "connection", "delete", name])
+
+    for name in to_restore:
+        run_on_active_target(["nmcli", "connection", "up", name])
+
+
+@contextlib.contextmanager
+def preserve_network_state(task=None):
+    """Snapshot NetworkManager state before a block and always restore it afterwards."""
+    snapshot = snapshot_network_state()
+    try:
+        yield snapshot
+    finally:
+        created = []
+        if task is not None and getattr(task, "connection_name", None):
+            created.append(task.connection_name)
+        restore_network_state(snapshot=snapshot, created_connections=created)
 
 
 def _report_cleanup_error(operation, error, verbose=True):
@@ -142,6 +219,16 @@ def setup_task(task, verbose=True):
         return dict(state, unavailable=True)
 
     task._environment_prepared = True
+    if getattr(task, 'requires_network_restore', False):
+        try:
+            from core.execution_target import use_execution_target
+
+            with use_execution_target(getattr(task, "execution_target", None)):
+                snapshot = snapshot_network_state()
+            state['network_snapshot'] = snapshot
+            task._network_snapshot = snapshot
+        except Exception as exc:
+            logger.warning("network snapshot error for %s: %s", getattr(task, 'id', '?'), exc)
     if getattr(task, 'has_fault_injection', False):
         try:
             from core.execution_target import use_execution_target
@@ -231,6 +318,17 @@ def teardown_task(task, state, verbose=True):
             logger.exception("Could not tear down task environment for %s", getattr(task, 'id', '?'))
             if verbose:
                 print(fmt.error("  Could not restore the task starting state; check the log."))
+    if getattr(task, 'requires_network_restore', False) or state.get('network_snapshot') is not None:
+        try:
+            snapshot = state.get('network_snapshot') or getattr(task, '_network_snapshot', None)
+            created = [task.connection_name] if getattr(task, 'connection_name', None) else []
+            with use_execution_target(target):
+                restore_network_state(snapshot=snapshot, created_connections=created)
+            task._network_snapshot = None
+        except Exception:
+            logger.exception("Could not restore network state for %s", getattr(task, 'id', '?'))
+            if verbose:
+                print(fmt.error("  Could not restore network state; check the log."))
 
 
 def reset_after_task(task):
@@ -321,6 +419,17 @@ def session_teardown(tasks, verbose=True):
                     task.teardown_environment()
             except Exception:
                 logger.exception("Could not tear down task environment for %s", getattr(task, 'id', '?'))
+        if getattr(task, 'requires_network_restore', False):
+            try:
+                created = [task.connection_name] if getattr(task, 'connection_name', None) else []
+                with use_execution_target(target):
+                    restore_network_state(
+                        snapshot=getattr(task, '_network_snapshot', None),
+                        created_connections=created,
+                    )
+                task._network_snapshot = None
+            except Exception:
+                logger.exception("Could not restore network state for %s", getattr(task, 'id', '?'))
     # Remove candidate-created artifacts (files, mounts, swap, units, …) and
     # reset practice disks so the box is back to a clean, vanilla state.
     if not defer_reset:

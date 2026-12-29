@@ -682,6 +682,8 @@ class CreateNewConnectionTask(BaseTask):
             points=14
         )
         self.requires_persistence = True
+        self.requires_network_restore = True
+        self._network_snapshot = None
         self.tags = ["nmcli", "connection", "con-add", "persistence"]
         self.exam_tips = [
             "Use 'nmcli con add' to create, 'nmcli con mod' to modify.",
@@ -776,6 +778,17 @@ class CreateNewConnectionTask(BaseTask):
 
         passed = total >= (self.points * 0.7)
         return ValidationResult(self.id, passed, total, self.points, checks)
+
+    def teardown_environment(self):
+        from core.task_env import restore_network_state
+
+        created = [self.connection_name] if self.connection_name else []
+        restore_network_state(
+            snapshot=getattr(self, "_network_snapshot", None),
+            created_connections=created,
+        )
+        self._network_snapshot = None
+        return True, "Network state restored"
 
 
 # ===================================================================
