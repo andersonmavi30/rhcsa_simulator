@@ -163,9 +163,9 @@ def setup_task(task, verbose=True):
             task._resource_error = str(e)
             task.description = f"Task unavailable: {e}"
             task.hints = []
-            return dict(state, unavailable=True)
             if verbose:
                 print(fmt.warning("  Scenario setup error (details in the log)."))
+            return dict(state, unavailable=True)
 
     if getattr(task, 'has_setup', False):
         try:
