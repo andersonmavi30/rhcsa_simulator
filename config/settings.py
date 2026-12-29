@@ -215,7 +215,7 @@ SAFE_VALIDATION_COMMANDS = {
     'systemctl', 'journalctl',
 
     # SSH config test (read-only, -t only — see _validate_specific_commands)
-    'sshd',
+    'sshd', 'ssh-keygen', 'cmp', 'diff',
 
     # sudo privilege listing / sudoers syntax check (read-only — see
     # _validate_specific_commands: sudo requires -l, visudo requires -c)

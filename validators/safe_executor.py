@@ -443,6 +443,15 @@ class SafeCommandExecutor:
                 )
 
         # Ensure sshd is only used to inspect/test config, never to start/reload the daemon
+        elif base_cmd == 'ssh-keygen':
+            if len(command) != 6 or command[1:5] != ['-y', '-P', '', '-f']:
+                raise SecurityError("ssh-keygen is only allowed to derive the public key from an unencrypted key")
+
+        elif base_cmd in ('cmp', 'diff'):
+            expected = '-s' if base_cmd == 'cmp' else '-qr'
+            if len(command) != 5 or command[1:3] != [expected, '--']:
+                raise SecurityError(f"{base_cmd} is only allowed for read-only comparisons")
+
         elif base_cmd == 'sshd':
             if '-t' not in command and '-T' not in command:
                 raise SecurityError(

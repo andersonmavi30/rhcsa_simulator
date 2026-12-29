@@ -891,8 +891,7 @@ def test_scp_from_remote_validates_destination_remotely(
     from core.validator import ValidationEngine
     from tasks.ssh import SCPFromRemoteTask
 
-    task = SCPFromRemoteTask()
-    task.local_dest = "/tmp/retrieved_file.txt"
+    task = SCPFromRemoteTask().generate(remote_src="/etc/hostname", local_dest="/tmp/retrieved_file.txt")
     task.set_execution_target(lab_target("10.10.30.17", name="vm2"), vm_id="vm2")
 
     # Remote file exists and is non-empty
@@ -906,7 +905,9 @@ def test_scp_from_remote_validates_destination_remotely(
     assert res.passed is True
     assert res.score == 10
     import shlex
-    assert shlex.split(mock_lab_run.call_args[0][0]) == ["test", "-s", "/tmp/retrieved_file.txt"]
+    commands = [shlex.split(call.args[0]) for call in mock_lab_run.call_args_list]
+    assert commands == [["test", "-f", "/tmp/retrieved_file.txt"], ["test", "-s", "/tmp/retrieved_file.txt"],
+                        ["cmp", "-s", "--", "/etc/hostname", "/tmp/retrieved_file.txt"]]
 
     # Remote file is missing or empty
     mock_lab_run.return_value = (1, "")

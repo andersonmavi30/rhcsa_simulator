@@ -82,3 +82,27 @@ nfs-utils, autofs, Python and SSH installed as needed. Never test on production.
 - Real reboot and automount timeout, all physical storage behaviors and full
   setup/reset on a fresh machine require the live lab. Do not merge develop
   into main before the final acceptance and user review.
+
+## SSH/SCP acceptance (additional live checks)
+
+All seven SSH exercises grade on their assigned ExecutionTarget. SCP checks
+the exact source content (push/pull) and recursive tree with at least two
+files, rather than accepting arbitrary nonempty destinations. Key generation
+uses a dedicated practice key path and never moves a registered login key.
+Authorized keys must contain the requested source public key, with the
+expected ownership and permissions. Client configuration is checked in the
+requested Host block. These exercises do not prove which command a candidate
+used; they grade the resulting state.
+
+When VM1 uses a registered root SSH connection to VM2, the SSHD exercise
+requests key-only root access (`PermitRootLogin prohibit-password` and
+`PubkeyAuthentication yes`) plus disabled password authentication instead of
+locking the controller out with `PermitRootLogin no`. Validate with
+`sshd -t` before reloading SSHD. Never disable the controller's registered
+access. Existing login keys and authorized_keys entries are not automatically
+deleted, and the candidate should use disposable practice resources.
+
+Live acceptance: run `--practice ssh --no-gui` in VM1, carry out each
+exercise in VM2 (localhost in the SCP prompts refers to VM2), and verify its
+score. Confirm wrong content is rejected and VM1 remains connected before
+closing the SSH portion of Phase B.
