@@ -31,20 +31,27 @@ class TestPracticeGroupMatching:
 
 class TestRepoKeepList:
     def test_system_repos_are_kept(self, tmp_path, monkeypatch):
-        # rhel-baseos.repo is REMOVABLE despite the protected rhel- prefix:
-        # it's a name the dual-repo task generates (real RHEL repos only live
-        # in redhat.repo), and treating it as a system repo made it survive
-        # every reset.
+        import builtins
+        import os
         repo_dir = tmp_path
         for f in ('redhat.repo', 'rhel-baseos.repo', 'redhat-extra.repo',
-                  'docker-ce.repo', 'epel.repo', 'notes.txt'):
+                  'docker-ce.repo', 'epel.repo', 'rocky.repo', 'almalinux.repo', 'notes.txt'):
             (repo_dir / f).write_text('[x]\n')
-
-        real_listdir = fr.os.listdir
+        (repo_dir / 'rhcsa-example.repo').write_text('[rhcsa-example]\n')
+        (repo_dir / 'rhcsa-foreign.repo').write_text('[user-repo]\n')
+        (repo_dir / 'rhcsa-link.repo').symlink_to(repo_dir / 'redhat.repo')
+        real_listdir, real_open = os.listdir, builtins.open
+        real_isfile, real_islink = os.path.isfile, os.path.islink
+        def translated(path):
+            return repo_dir / os.path.basename(path) if str(path).startswith('/etc/yum.repos.d/') else path
         monkeypatch.setattr(fr.os, 'listdir',
                             lambda d: real_listdir(repo_dir) if d == '/etc/yum.repos.d' else real_listdir(d))
+        monkeypatch.setattr(fr.os.path, 'isfile', lambda p: real_isfile(translated(p)))
+        monkeypatch.setattr(fr.os.path, 'islink', lambda p: real_islink(translated(p)))
+        monkeypatch.setattr(fr, 'open', lambda p, *a, **k: real_open(translated(p), *a, **k), raising=False)
         found = {fr.os.path.basename(p) for p in fr.list_nondefault_repos()}
-        assert found == {'docker-ce.repo', 'epel.repo', 'rhel-baseos.repo'}
+        assert found == {'rhcsa-example.repo'}
+
 
 
 class TestSystemSwapGuard:

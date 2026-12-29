@@ -170,3 +170,31 @@ class TestCommandExecution:
     def test_execute_safe_security_blocked(self, executor):
         result = executor.execute_safe(["rm", "-rf", "/"])
         assert result.success is False
+
+
+@pytest.mark.parametrize("command", [
+    ["rpm", "-q", "vim-enhanced"],
+    ["rpm", "-q", "bind-utils"],
+    ["rpm", "-qa"],
+    ["rpm", "-qi", "bash"],
+    ["crontab", "-l", "-u", "root"],
+    ["parted", "-s", "/dev/nvme0n2", "print"],
+    ["uname", "-m"],
+])
+def test_real_readonly_arguments_are_not_mistaken_for_modification(command):
+    assert SafeCommandExecutor().can_execute(command)
+
+
+@pytest.mark.parametrize("command", [
+    ["rpm", "-q", "-e", "vim-enhanced"],
+    ["rpm", "-q", "--erase", "vim-enhanced"],
+    ["rpm", "-q", "-Uvh", "package.rpm"],
+    ["rpm", "-qe", "vim-enhanced"],
+    ["crontab", "-u", "root", "new-crontab"],
+    ["crontab", "-l", "-r"],
+    ["parted", "-s", "/dev/sdb", "rescue", "1", "2"],
+    ["bash", "-n", "-c", "echo x"],
+    ["find", "/tmp", "-execdir", "touch", "x", ";"],
+])
+def test_readonly_commands_do_not_accept_mutating_options(command):
+    assert not SafeCommandExecutor().can_execute(command)

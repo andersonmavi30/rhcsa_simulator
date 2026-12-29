@@ -97,7 +97,7 @@ class SafeCommandExecutor:
 
             active_target = get_active_target()
             if active_target is not None and active_target.is_remote:
-                return active_target.run(command, timeout=exec_timeout)
+                return active_target.run(command, timeout=timeout or max(self.timeout, 30))
 
             # Execute command locally with timeout
             result = subprocess.run(
@@ -219,10 +219,14 @@ class SafeCommandExecutor:
 
         # Ensure crontab is read-only
         elif base_cmd == 'crontab':
-            if '-l' not in command and '-u' not in command:
-                raise SecurityError(
-                    "crontab must be used with -l (list) option only"
-                )
+            args = command[1:]
+            valid = args == ['-l'] or (
+                len(args) == 3 and (
+                    (args[:2] == ['-l', '-u'] and not args[2].startswith('-')) or
+                    (args[0] == '-u' and not args[1].startswith('-') and args[2] == '-l')
+                ))
+            if not valid:
+                raise SecurityError("crontab must be used with -l (list) option only")
 
         # Ensure nmcli is read-only
         elif base_cmd == 'nmcli':
@@ -249,6 +253,7 @@ class SafeCommandExecutor:
                         '/etc/auto.shares',
                         '/etc/auto.home',
                         '/etc/auto.data',
+                        '/etc/yum.repos.d/',
                         '/proc/',
                         '/sys/',
                     ]
@@ -257,7 +262,7 @@ class SafeCommandExecutor:
 
         # Ensure find is used safely
         elif base_cmd == 'find':
-            if '-exec' in command or '-delete' in command:
+            if set(command) & {'-exec', '-execdir', '-ok', '-okdir', '-delete', '-fprint', '-fprint0', '-fprintf', '-fls'}:
                 raise SecurityError(
                     "find command with -exec or -delete is not allowed"
                 )
@@ -286,19 +291,12 @@ class SafeCommandExecutor:
                     "firewall-cmd --permanent is only allowed with query operations."
                 )
 
-        # Ensure parted is read-only
+        # Only the exact inspection form used by partition validators.
         elif base_cmd == 'parted':
-            cmd_str = ' '.join(command)
-            # Only allow print operations, block everything else
-            if 'print' not in cmd_str and '-s' not in cmd_str:
-                raise SecurityError(
-                    "parted is only allowed for print/query operations"
-                )
-            modify_ops = ['mkpart', 'mklabel', 'rm', 'resizepart', 'set', 'name']
-            if any(op in cmd_str for op in modify_ops):
-                raise SecurityError(
-                    "parted modification operations are not allowed"
-                )
+            if not (len(command) == 4 and command[1] == '-s'
+                    and re.fullmatch(r'/dev/[A-Za-z0-9_./+-]+', command[2])
+                    and command[3] == 'print'):
+                raise SecurityError("parted is only allowed for print/query operations")
 
         # Ensure fdisk is read-only
         elif base_cmd == 'fdisk':
@@ -321,6 +319,10 @@ class SafeCommandExecutor:
             if len(command) < 2:
                 return
             subcommand = command[1]
+            if subcommand == "--noplugins":
+                if command[2:] not in (["-q", "repolist", "--enabled"], ["-q", "repolist", "--disabled"]):
+                    raise SecurityError("Only plugin-free repository listing is permitted")
+                return
 
             # Allow only read-only DNF/YUM group queries.
             if subcommand == '--showduplicates':
@@ -390,19 +392,20 @@ class SafeCommandExecutor:
                     f"Only inspect/list-tags permitted."
                 )
 
-        # Ensure rpm is read-only
+        # RPM's options are tokens, not substrings of package names. In
+        # particular "vim-enhanced" contains "-e", but is not an erase flag.
         elif base_cmd == 'rpm':
-            cmd_str = ' '.join(command)
-            # Allow query operations only
-            if '-q' not in cmd_str and '--query' not in cmd_str:
-                raise SecurityError(
-                    "rpm is only allowed for query operations (-q)"
-                )
-            # Block install/erase operations
-            if any(op in cmd_str for op in ['-i', '-U', '-e', '--install', '--upgrade', '--erase']):
-                raise SecurityError(
-                    "rpm install/upgrade/erase operations are not allowed"
-                )
+            query_modes = {"-q", "--query", "-qa", "-qi", "-ql", "-qf", "-qp",
+                           "-qR", "-qc", "-qd", "-qip", "-qlp"}
+            if len(command) < 2 or command[1] not in query_modes:
+                raise SecurityError("rpm is only allowed for query operations (-q)")
+            rest = iter(command[2:])
+            for token in rest:
+                if token in ("--queryformat", "--qf"):
+                    if next(rest, None) is None:
+                        raise SecurityError("Missing RPM query format")
+                elif token.startswith("-") and not token.startswith(("--queryformat=", "--qf=")):
+                    raise SecurityError("rpm install/upgrade/erase operations are not allowed")
 
         # Ensure timedatectl is read-only
         elif base_cmd == 'timedatectl':
@@ -442,10 +445,8 @@ class SafeCommandExecutor:
 
         # Ensure bash is only used for script checking
         elif base_cmd == 'bash':
-            if '-n' not in command:
-                raise SecurityError(
-                    "bash is only allowed with -n (syntax check) option"
-                )
+            if len(command) != 3 or command[1] != '-n' or command[2].startswith('-'):
+                raise SecurityError("bash is only allowed with -n (syntax check) option")
 
         # Ensure sshd is only used to inspect/test config, never to start/reload the daemon
         elif base_cmd == 'ssh-keygen':
@@ -478,8 +479,8 @@ class SafeCommandExecutor:
                 raise SecurityError("curl is only allowed to probe localhost HTTP status")
 
         elif base_cmd == 'uname':
-            if command[1:] != ['-r']:
-                raise SecurityError("uname is only allowed to report the kernel release")
+            if command[1:] not in (['-r'], ['-m']):
+                raise SecurityError("uname is only allowed to report kernel release or architecture")
 
         elif base_cmd == 'lsinitrd':
             if len(command) != 2 or not re.fullmatch(r'/boot/initramfs-[A-Za-z0-9_.+\-]+\.img', command[1]):

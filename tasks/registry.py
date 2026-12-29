@@ -247,6 +247,7 @@ class TaskRegistry:
         # Remote tasks are only offered when a lab machine is linked.
         if any(
             getattr(task_class, "requires_lab_machine", False)
+            and not getattr(task_class, "supports_standalone", False)
             for task_class in task_classes
         ):
             try:
@@ -260,11 +261,8 @@ class TaskRegistry:
                 task_classes = [
                     task_class
                     for task_class in task_classes
-                    if not getattr(
-                        task_class,
-                        "requires_lab_machine",
-                        False,
-                    )
+                    if not getattr(task_class, "requires_lab_machine", False)
+                    or getattr(task_class, "supports_standalone", False)
                 ]
 
                 if not task_classes:

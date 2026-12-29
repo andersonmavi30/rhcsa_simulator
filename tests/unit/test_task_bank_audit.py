@@ -59,8 +59,17 @@ def test_every_task_generates_and_rejects_missing_evidence(task_class, seed, rem
     rng = random.getstate()
     try:
         random.seed(seed)
+        denied = []
+        original_guard = SafeCommandExecutor._validate_command_security
+        def audit_guard(executor, command):
+            try:
+                return original_guard(executor, command)
+            except Exception as exc:
+                denied.append((command, str(exc)))
+                raise
         # Any direct local program during generation/validation is a defect.
-        with patch("subprocess.run", side_effect=AssertionError("local execution forbidden")) as local:
+        with patch("subprocess.run", side_effect=AssertionError("local execution forbidden")) as local, \
+                patch.object(SafeCommandExecutor, "_validate_command_security", audit_guard):
             with use_execution_target(target):
                 assert task.generate() is task
             assert task.description.strip() and task.hints
@@ -71,6 +80,7 @@ def test_every_task_generates_and_rejects_missing_evidence(task_class, seed, rem
                 persistent = ValidationEngine().validate_persistence(task)
                 assert not persistent.passed
             local.assert_not_called()
+            assert not denied, f"{task.id}: legitimate validator commands blocked: {denied}"
     finally:
         random.setstate(rng)
 

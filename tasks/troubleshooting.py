@@ -494,7 +494,10 @@ def _restore_fstab(info, msgs):
 def _restore_env_setup(info, msgs):
     """Undo a positive-task environment setup (see tasks/env_setup.py)."""
     rt = info.get('restore_type')
-    if rt == 'unit':
+    if rt == 'owned_repos':
+        from tasks.repos import cleanup_owned_repos
+        msgs.append(cleanup_owned_repos(info))
+    elif rt == 'unit':
         unit = info.get('unit')
         if not unit:
             return

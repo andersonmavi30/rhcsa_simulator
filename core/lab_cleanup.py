@@ -38,28 +38,11 @@ DIR_ARTIFACTS = [
     '/home/guests',
 ]
 
-# Task-created DNF repo files (tasks/repos.py generates exactly these repo
-# IDs; the file is always /etc/yum.repos.d/<id>.repo). EXACT names only —
-# never a glob, and never subscription-manager's redhat.repo. Note that
-# 'rhel-baseos'/'rhel-appstream' really are task names: genuine RHEL system
-# repos live in redhat.repo, never in files named like these.
-PRACTICE_REPO_FILES = [
-    f'/etc/yum.repos.d/{rid}.repo' for rid in (
-        'rocky10-baseos', 'rocky10-appstream', 'rocky10-crb',
-        'rocky10-extras', 'rocky10-devel',
-        'alma10-baseos', 'alma10-appstream', 'alma10-crb', 'alma10-extras',
-        'epel', 'epel9', 'grafana', 'nodesource-nodejs', 'vscode',
-        'kubernetes', 'hashicorp', 'docker-ce', 'elrepo', 'rpmfusion-free',
-        'pgdg17', 'mariadb', 'nginx', 'tailscale', 'google-cloud-cli',
-        'packages-microsoft-com-prod',
-        'broken-baseos', 'broken-appstream', 'broken-crb', 'broken-extras',
-        'broken-epel',
-        'baseos', 'appstream', 'BaseOS', 'AppStream',
-        'local-baseos', 'local-appstream', 'lab-baseos', 'lab-appstream',
-        'rhel-baseos', 'rhel-appstream',
-    )
-]
-_PRACTICE_REPO_SET = set(PRACTICE_REPO_FILES)
+# Repository exercises now use recorded, dedicated IDs. Session recovery in
+# tasks.repos cleans those files; never delete an unrecorded vendor repository
+# merely because an earlier simulator used the same filename.
+PRACTICE_REPO_FILES = []
+_PRACTICE_REPO_SET = set()
 
 # Individual files/dirs under /tmp and a couple of /root, /home markers. Globs
 # cover the randomised name families (journal_*, scp_*, top_*, etc.).

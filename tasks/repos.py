@@ -5,10 +5,11 @@ Covers configuring, enabling, disabling, and troubleshooting DNF repositories.
 
 from core import target_fs
 
+import configparser
 import random
 import re
 import logging
-from pathlib import Path
+from config import settings
 from tasks.base import BaseTask
 from tasks.registry import TaskRegistry
 from core.validator import ValidationCheck, ValidationResult
@@ -112,1104 +113,484 @@ REAL_REPOS = [
 REAL_REPOS_WITH_GPG = [r for r in REAL_REPOS if r.get('gpg_key_url')]
 
 
-@TaskRegistry.register("repos")
-class ConfigureRepoTask(BaseTask):
-    """Configure a new DNF repository with baseurl and gpgcheck."""
 
+REPO_DIR = "/etc/yum.repos.d"
+REPO_TIMEOUT = 90
+
+
+def _mirror_configs():
+    """Build version/architecture-independent exercise URLs; DNF expands
+    $basearch on the practice machine, not the controller."""
+    version = settings.get_exam_version()
+    result = []
+    for provider, host, root, key in (
+        ("rocky", "https://dl.rockylinux.org", "/pub/rocky", "RPM-GPG-KEY-Rocky"),
+        ("alma", "https://repo.almalinux.org", "/almalinux", "RPM-GPG-KEY-AlmaLinux"),
+    ):
+        for channel in ("BaseOS", "AppStream", "CRB", "extras"):
+            result.append({
+                "repo_id": f"{provider}{version}-{channel.lower()}",
+                "repo_name": f"{provider.title()} Linux {version} {channel}",
+                "base_url": f"{host}{root}/{version}/{channel}/$basearch/os/",
+                "gpg_key_url": f"{host}{root}/{key}-{version}",
+            })
+    return result
+
+
+def _epel_config():
+    version = settings.get_exam_version()
+    return {"repo_id": f"epel{version}", "repo_name": f"EPEL {version}",
+            "base_url": f"https://dl.fedoraproject.org/pub/epel/{version}/Everything/$basearch/",
+            "gpg_key_url": f"https://dl.fedoraproject.org/pub/epel/RPM-GPG-KEY-EPEL-{version}"}
+
+
+def _config(params, namespace, third_party=False):
+    if "config" in params:
+        return dict(params["config"])
+    candidates = ([_epel_config()] + [r for r in REAL_REPOS_WITH_GPG
+                    if r["repo_id"] in {"grafana", "vscode"}]
+                  if third_party else _mirror_configs() + [_epel_config()])
+    config = dict(random.choice(candidates))
+    config["repo_id"] = f"rhcsa-{namespace}-{config['repo_id']}"
+    return config
+
+
+def _parse(text):
+    parser = configparser.ConfigParser(interpolation=None, strict=True,
+                                       inline_comment_prefixes=("#", ";"))
+    parser.read_string(text)
+    return {section: dict(parser.items(section, raw=True)) for section in parser.sections()}
+
+
+def _read(path):
+    result = execute_safe(["cat", path])
+    if not result.success:
+        return None
+    try:
+        return _parse(result.stdout)
+    except configparser.Error:
+        return None
+
+
+def _repo_files():
+    try:
+        return sorted(name for name in target_fs.listdir(REPO_DIR)
+                      if isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_.+-]+\.repo", name))
+    except FileNotFoundError:
+        return []
+
+
+def _matches(repo_id, files=None):
+    matches = []
+    for name in _repo_files() if files is None else files:
+        sections = _read(f"{REPO_DIR}/{name}")
+        if sections is not None and repo_id in sections:
+            matches.append(sections[repo_id])
+    return matches
+
+
+def _find(repo_id, files=None):
+    """Return exactly one definition; duplicate IDs are never evidence."""
+    matches = _matches(repo_id, files)
+    return matches[0] if len(matches) == 1 else None
+
+
+def _basearch():
+    result = execute_safe(["uname", "-m"])
+    value = result.stdout.strip()
+    return value if result.success and re.fullmatch(r"[A-Za-z0-9_]+", value) else None
+
+
+def _url_matches(observed, expected):
+    if not observed or not expected or len(observed.split()) != 1:
+        return False
+    if "$basearch" in observed or "$basearch" in expected or "${basearch}" in observed:
+        observed = observed.replace("${basearch}", "$basearch")
+        if observed.rstrip("/") == expected.rstrip("/"):
+            return True
+        arch = _basearch()
+        if not arch:
+            return False
+        observed = observed.replace("$basearch", arch)
+        expected = expected.replace("$basearch", arch)
+    return observed.rstrip("/") == expected.rstrip("/")
+
+
+def _check(name, ok, points, message, partial=0):
+    return ValidationCheck(name=name, passed=bool(ok), points=points if ok else partial,
+                           max_points=points, message=message)
+
+
+def _result(task, checks):
+    return ValidationResult(task.id, all(c.passed for c in checks),
+                            sum(c.points for c in checks), task.points, checks)
+
+
+def _enabled(section):
+    return section is not None and section.get("enabled", "").lower() in {"1", "true", "yes"}
+
+
+def _gpg(section, expected):
+    return section is not None and section.get("gpgcheck", "").lower() in (
+        {"1", "true", "yes"} if expected else {"0", "false", "no"})
+
+
+def _query_repos(enabled=True):
+    """A repolist is a read-only query, not a metadata/download operation.
+    Disable subscription-manager plugins for the task-owned exercise repos.
+    Accept only actual stdout rows on exit zero, never text from stderr."""
+    flag = "--enabled" if enabled else "--disabled"
+    result = execute_safe(["dnf", "--noplugins", "-q", "repolist", flag], timeout=REPO_TIMEOUT)
+    if not result.success and result.returncode not in (124, 126, 127, 255):
+        # Alternative DNF implementations may not support the plugin switch.
+        # Still require exit zero and exact stdout IDs.
+        result = execute_safe(["dnf", "repolist", flag], timeout=REPO_TIMEOUT)
+    if not result.success:
+        problem = result.error_message or result.stderr or f"exit {result.returncode}"
+        return None, str(problem).strip().splitlines()[-1][:240]
+    ids = set()
+    for line in result.stdout.splitlines():
+        fields = line.split(maxsplit=1)
+        if fields and re.fullmatch(r"[A-Za-z0-9_.:+-]+", fields[0]):
+            ids.add(fields[0])
+    return ids, ""
+
+
+def _visibility(ids, enabled=True):
+    found, error = _query_repos(enabled)
+    return found is not None and set(ids) <= found, error
+
+
+def _write_fixture(repo_id, text):
+    path = f"{REPO_DIR}/{repo_id}.repo"
+    if target_fs.lexists(path):
+        raise RuntimeError(f"Refusing to overwrite existing {path}")
+    target_fs.write_text(path, text)
+
+
+def cleanup_owned_repos(info):
+    """Delete only new, recorded practice files with dedicated repo IDs;
+    never remove, rewrite, or disable distribution/user repositories."""
+    ids = set(info.get("repo_ids", []))
+    if not ids or not all(re.fullmatch(r"rhcsa-[A-Za-z0-9_.-]+", rid) for rid in ids):
+        raise RuntimeError("Invalid repository recovery ownership")
+    before = set(info.get("original_files", []))
+    owned_names = {f"{rid}.repo" for rid in ids} | {info.get("combined_file", "")}
+    for name in _repo_files():
+        path = f"{REPO_DIR}/{name}"
+        sections = _read(path)
+        matches = sections is not None and bool(ids.intersection(sections))
+        if name in before:
+            if matches:
+                raise RuntimeError(f"Practice repository added to pre-existing {name}; preserve file")
+            continue
+        if not matches and name not in owned_names:
+            continue
+        if target_fs.islink(path) or not target_fs.isfile(path):
+            raise RuntimeError(f"Unexpected repository file type: {name}")
+        if sections is None:
+            # An invalid candidate file at a reserved, originally absent
+            # name still belongs to this task. Confirm it is readable first.
+            if name not in owned_names:
+                raise RuntimeError(f"Unexpected repository file {name}")
+            text = target_fs.read_text(path)
+            try:
+                sections = _parse(text)
+            except configparser.Error:
+                # Do not remove a file containing any recognizable foreign
+                # section, even when the overall INI syntax is invalid.
+                headers = re.findall(r"(?m)^\s*\[([^]\n]+)\]", text)
+                if set(headers) - ids:
+                    raise RuntimeError(f"Foreign section in malformed {name}; preserve file")
+                sections = {}
+        if not set(sections).issubset(ids):
+            raise RuntimeError(f"Unrelated repository section in {name}; preserve file")
+        target_fs.remove(path)
+    return "Removed only recorded practice repositories"
+
+
+class _RepoTask(BaseTask):
+    execution_role = "practice_vm"
+    has_setup = True
+    required_packages = ["dnf"]
+
+    def _ids(self):
+        return [self.repo_id]
+
+    def setup_environment(self):
+        from tasks.troubleshooting import load_fault_state, save_fault_state
+        # All default generated exercises own dedicated IDs. Explicit custom
+        # IDs can be graded read-only, but are never automatically modified.
+        ids = self._ids()
+        if not all(re.fullmatch(r"rhcsa-[A-Za-z0-9_.-]+", rid) for rid in ids):
+            raise RuntimeError("Repository setup requires simulator-owned IDs")
+        files = _repo_files()
+        if any(_matches(rid, files) or f"{rid}.repo" in files for rid in ids):
+            raise RuntimeError("Repository ID or filename already exists; preserve existing configuration")
+        combined = getattr(self, "combined_file", "")
+        if combined and combined in files:
+            raise RuntimeError("Combined repository file already exists")
+        if load_fault_state(self.id):
+            raise RuntimeError("Previous repository recovery is still pending")
+        save_fault_state(self.id, {"restore_type": "owned_repos", "repo_ids": ids,
+                                   "original_files": files, "combined_file": combined})
+        self._fixture()
+        return True, "Dedicated repository environment prepared"
+
+    def _fixture(self):
+        pass
+
+    def _section(self):
+        filename = f"{self.repo_id}.repo"
+        files = _repo_files()
+        if filename not in files:
+            return None
+        sections = _read(f"{REPO_DIR}/{filename}")
+        if sections is None or self.repo_id not in sections:
+            return None
+        return _find(self.repo_id, files)
+
+
+@TaskRegistry.register("repos")
+class ConfigureRepoTask(_RepoTask):
     def __init__(self):
-        super().__init__(
-            id="repo_configure_001",
-            category="repos",
-            difficulty="exam",
-            points=10
-        )
+        super().__init__("repo_configure_001", "repos", "exam", 10)
         self.requires_persistence = True
-        self.tags = []
-        self.exam_tips = [
-            "Use /etc/yum.repos.d/ for repo files",
-            "Repo file must end in .repo extension",
-            "Required fields: [repoid], name, baseurl, enabled, gpgcheck",
-            "dnf repolist to verify the repo is visible"
-        ]
-        self.repo_id = None
-        self.repo_name = None
-        self.base_url = None
-        self.gpgcheck = None
 
     def generate(self, **params):
-        """Generate a repository configuration task using a real, reachable repo
-        drawn from REAL_REPOS so the configured repo actually works and does not
-        break dnf for other tasks."""
-        config = params.get('config', random.choice(REAL_REPOS))
-        self.repo_id = config['repo_id']
-        self.repo_name = config['repo_name']
-        self.base_url = config['base_url']
-        self.gpgcheck = params.get('gpgcheck', random.choice([0, 0, 0, 1]))
-
-        self.description = (
-            f"Configure a DNF repository:\n"
-            f"  - Repository ID: {self.repo_id}\n"
-            f"  - Repository name: {self.repo_name}\n"
-            f"  - Base URL: {self.base_url}\n"
-            f"  - GPG check: {'enabled (gpgcheck=1)' if self.gpgcheck else 'disabled (gpgcheck=0)'}\n"
-            f"  - Repository must be enabled\n"
-            f"  - Create the file: /etc/yum.repos.d/{self.repo_id}.repo"
-        )
-
-        self.hints = [
-            f"Repo files go in /etc/yum.repos.d/ and must end in .repo",
-            f"Every repo file needs: [repoid], name=, baseurl=, enabled=, gpgcheck=",
-            "Verify with: dnf repolist",
-        ]
-
+        config = _config(params, "configure")
+        self.repo_id, self.repo_name, self.base_url = (config[k] for k in ("repo_id", "repo_name", "base_url"))
+        self.gpgcheck = params.get("gpgcheck", random.choice([0, 1]))
+        self.params = {"config": config, "gpgcheck": self.gpgcheck}
+        self.description = (f"Configure a DNF repository:\n  - ID: {self.repo_id}\n"
+                            f"  - Name: {self.repo_name}\n  - Base URL: {self.base_url}\n"
+                            f"  - enabled=1, gpgcheck={self.gpgcheck}\n"
+                            f"  - Create {REPO_DIR}/{self.repo_id}.repo")
+        self.hints = ["Use an INI [repoid] section with name, baseurl, enabled and gpgcheck.",
+                      "DNF expands $basearch on the target. Verify with dnf repolist."]
         return self
 
     def validate(self):
-        """Validate repository configuration by checking file and repo visibility."""
-        checks = []
-        total_points = 0
-        repo_file = f'/etc/yum.repos.d/{self.repo_id}.repo'
-
-        # Check 1: Repo file exists (3 points)
-        result = execute_safe(['test', '-f', repo_file])
-        file_exists = result.success
-        if file_exists:
-            checks.append(ValidationCheck(
-                name="repo_file_exists",
-                passed=True,
-                points=3,
-                message=f"Repository file {repo_file} exists"
-            ))
-            total_points += 3
-        else:
-            checks.append(ValidationCheck(
-                name="repo_file_exists",
-                passed=False,
-                points=0,
-                max_points=3,
-                message=f"Repository file {repo_file} not found"
-            ))
-            passed = False
-            return ValidationResult(self.id, passed, total_points, self.points, checks)
-
-        # Check 2: Repo section header present (2 points)
-        result = execute_safe(['grep', '-c', f'\\[{self.repo_id}\\]', repo_file])
-        if result.success and result.stdout.strip() != '0':
-            checks.append(ValidationCheck(
-                name="repo_section_header",
-                passed=True,
-                points=2,
-                message=f"Repository section [{self.repo_id}] found"
-            ))
-            total_points += 2
-        else:
-            checks.append(ValidationCheck(
-                name="repo_section_header",
-                passed=False,
-                points=0,
-                max_points=2,
-                message=f"Repository section [{self.repo_id}] not found in file"
-            ))
-
-        # Check 3: baseurl is configured correctly (3 points)
-        # dnf's .repo files are parsed as INI (configparser), which allows
-        # optional whitespace around "=" (e.g. "baseurl = <url>"). Match that
-        # with -E and tolerate whitespace instead of requiring "baseurl=<url>"
-        # verbatim.
-        result = execute_safe(['grep', '-c', '-E', f'baseurl[ \\t]*=[ \\t]*{re.escape(self.base_url)}', repo_file])
-        if result.success and result.stdout.strip() != '0':
-            checks.append(ValidationCheck(
-                name="baseurl_configured",
-                passed=True,
-                points=3,
-                message=f"Base URL is correctly configured"
-            ))
-            total_points += 3
-        else:
-            # Partial credit if baseurl line exists but different URL
-            result2 = execute_safe(['grep', '-c', '-E', 'baseurl[ \\t]*=', repo_file])
-            if result2.success and result2.stdout.strip() != '0':
-                checks.append(ValidationCheck(
-                    name="baseurl_configured",
-                    passed=False,
-                    points=1,
-                    max_points=3,
-                    message="baseurl present but URL does not match expected value"
-                ))
-                total_points += 1
-            else:
-                checks.append(ValidationCheck(
-                    name="baseurl_configured",
-                    passed=False,
-                    points=0,
-                    max_points=3,
-                    message="baseurl not found in repository file"
-                ))
-
-        # Check 4: gpgcheck setting (2 points)
-        result = execute_safe(['grep', '-c', '-E', f'gpgcheck[ \\t]*=[ \\t]*{self.gpgcheck}', repo_file])
-        if result.success and result.stdout.strip() != '0':
-            checks.append(ValidationCheck(
-                name="gpgcheck_setting",
-                passed=True,
-                points=2,
-                message=f"gpgcheck={self.gpgcheck} is correctly set"
-            ))
-            total_points += 2
-        else:
-            checks.append(ValidationCheck(
-                name="gpgcheck_setting",
-                passed=False,
-                points=0,
-                max_points=2,
-                message=f"gpgcheck={self.gpgcheck} not found in repository file"
-            ))
-
-        passed = total_points >= (self.points * 0.7)
-        return ValidationResult(self.id, passed, total_points, self.points, checks)
+        section = self._section()
+        ok = section is not None
+        base = (section or {}).get("baseurl", "")
+        url_ok = _url_matches(base, self.base_url)
+        configured = ok and (section or {}).get("name") == self.repo_name and url_ok and _gpg(section, self.gpgcheck) and _enabled(section)
+        visible, error = _visibility([self.repo_id]) if configured else (False, "")
+        return _result(self, [
+            _check("repo_file_exists", ok, 3, "Repository file and exact section"),
+            _check("repo_section_header", ok and (section or {}).get("name") == self.repo_name,
+                   2, "Exact repository ID and name"),
+            _check("baseurl_configured", url_ok, 3,
+                   "Expected Base URL", partial=1 if base and not url_ok else 0),
+            _check("gpgcheck_setting", _gpg(section, self.gpgcheck) and _enabled(section) and visible,
+                   2, error or "Correct enabled and GPG settings, exact ID visible in DNF"),
+        ])
 
 
 @TaskRegistry.register("repos")
-class ConfigureRepoGPGTask(BaseTask):
-    """Configure a DNF repository with GPG key verification."""
-
+class ConfigureRepoGPGTask(_RepoTask):
     def __init__(self):
-        super().__init__(
-            id="repo_gpg_001",
-            category="repos",
-            difficulty="exam",
-            points=12
-        )
+        super().__init__("repo_gpg_001", "repos", "exam", 12)
         self.requires_persistence = True
-        self.tags = []
-        self.exam_tips = [
-            "GPG key URL uses gpgkey= directive in .repo file",
-            "gpgcheck=1 must be set to enforce GPG checking",
-            "Import GPG key with: rpm --import <key_url>",
-            "Keys are stored in /etc/pki/rpm-gpg/"
-        ]
-        self.repo_id = None
-        self.repo_name = None
-        self.base_url = None
-        self.gpg_key_url = None
 
     def generate(self, **params):
-        """Generate a repository + GPG key task using a real, reachable repo
-        (and real key URL) drawn from REAL_REPOS_WITH_GPG."""
-        config = params.get('config', random.choice(REAL_REPOS_WITH_GPG))
-        self.repo_id = config['repo_id']
-        self.repo_name = config['repo_name']
-        self.base_url = config['base_url']
-        self.gpg_key_url = config['gpg_key_url']
-
-        self.description = (
-            f"Configure a DNF repository with GPG key verification:\n"
-            f"  - Repository ID: {self.repo_id}\n"
-            f"  - Repository name: {self.repo_name}\n"
-            f"  - Base URL: {self.base_url}\n"
-            f"  - GPG key URL: {self.gpg_key_url}\n"
-            f"  - GPG checking must be enabled (gpgcheck=1)\n"
-            f"  - The repository must be enabled\n"
-            f"  - Create the file: /etc/yum.repos.d/{self.repo_id}.repo"
-        )
-
-        self.hints = [
-            f"Create /etc/yum.repos.d/{self.repo_id}.repo with gpgcheck=1 and gpgkey={self.gpg_key_url}",
-            f"File format:\n[{self.repo_id}]\nname={self.repo_name}\n"
-            f"baseurl={self.base_url}\nenabled=1\ngpgcheck=1\ngpgkey={self.gpg_key_url}",
-            "You may also need to import the GPG key: rpm --import <key_url>",
-            "Verify with: dnf repolist -v",
-        ]
-
+        config = _config(params, "gpg")
+        self.repo_id, self.repo_name, self.base_url, self.gpg_key_url = (
+            config[k] for k in ("repo_id", "repo_name", "base_url", "gpg_key_url"))
+        self.params = {"config": config}
+        self.description = (f"Configure a DNF repository with GPG verification:\n  - ID: {self.repo_id}\n"
+                            f"  - Name: {self.repo_name}\n  - Base URL: {self.base_url}\n"
+                            f"  - GPG key: {self.gpg_key_url}\n  - enabled=1 and gpgcheck=1\n"
+                            f"  - Create {REPO_DIR}/{self.repo_id}.repo")
+        self.hints = ["Create the section with name, baseurl, enabled=1, gpgcheck=1 and gpgkey.",
+                      "Verify with dnf repolist."]
         return self
 
     def validate(self):
-        """Validate repository with GPG key configuration."""
-        checks = []
-        total_points = 0
-        repo_file = f'/etc/yum.repos.d/{self.repo_id}.repo'
-
-        # Check 1: Repo file exists (2 points)
-        result = execute_safe(['test', '-f', repo_file])
-        if result.success:
-            checks.append(ValidationCheck(
-                name="repo_file_exists",
-                passed=True,
-                points=2,
-                message=f"Repository file {repo_file} exists"
-            ))
-            total_points += 2
-        else:
-            checks.append(ValidationCheck(
-                name="repo_file_exists",
-                passed=False,
-                points=0,
-                max_points=2,
-                message=f"Repository file {repo_file} not found"
-            ))
-            passed = False
-            return ValidationResult(self.id, passed, total_points, self.points, checks)
-
-        # Check 2: Repo section header (2 points)
-        result = execute_safe(['grep', '-c', f'\\[{self.repo_id}\\]', repo_file])
-        if result.success and result.stdout.strip() != '0':
-            checks.append(ValidationCheck(
-                name="repo_section",
-                passed=True,
-                points=2,
-                message=f"Repository section [{self.repo_id}] present"
-            ))
-            total_points += 2
-        else:
-            checks.append(ValidationCheck(
-                name="repo_section",
-                passed=False,
-                points=0,
-                max_points=2,
-                message=f"Section [{self.repo_id}] missing"
-            ))
-
-        # Check 3: baseurl configured (3 points)
-        # dnf's .repo files are parsed as INI (configparser), which allows
-        # optional whitespace around "=" (e.g. "baseurl = <url>"). Match that
-        # with -E and tolerate whitespace instead of requiring "baseurl=<url>"
-        # verbatim.
-        result = execute_safe(['grep', '-c', '-E', f'baseurl[ \\t]*=[ \\t]*{re.escape(self.base_url)}', repo_file])
-        if result.success and result.stdout.strip() != '0':
-            checks.append(ValidationCheck(
-                name="baseurl_correct",
-                passed=True,
-                points=3,
-                message="Base URL correctly configured"
-            ))
-            total_points += 3
-        else:
-            checks.append(ValidationCheck(
-                name="baseurl_correct",
-                passed=False,
-                points=0,
-                max_points=3,
-                message="Base URL not correctly configured"
-            ))
-
-        # Check 4: gpgcheck=1 (2 points)
-        result = execute_safe(['grep', '-c', '-E', 'gpgcheck[ \\t]*=[ \\t]*1', repo_file])
-        if result.success and result.stdout.strip() != '0':
-            checks.append(ValidationCheck(
-                name="gpgcheck_enabled",
-                passed=True,
-                points=2,
-                message="GPG checking is enabled (gpgcheck=1)"
-            ))
-            total_points += 2
-        else:
-            checks.append(ValidationCheck(
-                name="gpgcheck_enabled",
-                passed=False,
-                points=0,
-                max_points=2,
-                message="gpgcheck=1 not found; GPG checking is not enabled"
-            ))
-
-        # Check 5: gpgkey directive present (3 points)
-        result = execute_safe(['grep', '-c', '-E', f'gpgkey[ \\t]*=[ \\t]*{re.escape(self.gpg_key_url)}', repo_file])
-        if result.success and result.stdout.strip() != '0':
-            checks.append(ValidationCheck(
-                name="gpgkey_configured",
-                passed=True,
-                points=3,
-                message=f"GPG key URL correctly configured"
-            ))
-            total_points += 3
-        else:
-            # Partial credit if gpgkey line exists but wrong URL
-            result2 = execute_safe(['grep', '-c', '-E', 'gpgkey[ \\t]*=', repo_file])
-            if result2.success and result2.stdout.strip() != '0':
-                checks.append(ValidationCheck(
-                    name="gpgkey_configured",
-                    passed=False,
-                    points=1,
-                    max_points=3,
-                    message="gpgkey directive present but URL does not match"
-                ))
-                total_points += 1
-            else:
-                checks.append(ValidationCheck(
-                    name="gpgkey_configured",
-                    passed=False,
-                    points=0,
-                    max_points=3,
-                    message="gpgkey directive not found in repo file"
-                ))
-
-        passed = total_points >= (self.points * 0.7)
-        return ValidationResult(self.id, passed, total_points, self.points, checks)
+        section = self._section()
+        data = section or {}
+        configured = data.get("name") == self.repo_name and _url_matches(data.get("baseurl"), self.base_url) and _enabled(section) and _gpg(section, 1) and _url_matches(data.get("gpgkey"), self.gpg_key_url)
+        visible, error = _visibility([self.repo_id]) if configured else (False, "")
+        return _result(self, [
+            _check("repo_file_exists", section is not None, 2, "Repository file and section"),
+            _check("repo_section", data.get("name") == self.repo_name, 2, "Correct name"),
+            _check("baseurl_correct", _url_matches(data.get("baseurl"), self.base_url), 3, "Correct Base URL"),
+            _check("gpgcheck_enabled", _enabled(section) and _gpg(section, 1) and visible, 2, error or "Enabled, GPG checked and visible in DNF"),
+            _check("gpgkey_configured", _url_matches(data.get("gpgkey"), self.gpg_key_url), 3, "Exact GPG key"),
+        ])
 
 
 @TaskRegistry.register("repos")
-class EnableDisableRepoTask(BaseTask):
-    """Enable or disable a specific repository."""
-
+class EnableDisableRepoTask(_RepoTask):
     def __init__(self):
-        super().__init__(
-            id="repo_enable_disable_001",
-            category="repos",
-            difficulty="easy",
-            points=6
-        )
+        super().__init__("repo_enable_disable_001", "repos", "easy", 6)
         self.requires_persistence = True
-        self.tags = []
-        self.exam_tips = [
-            "dnf config-manager --enable/--disable <repo>",
-            "Or manually edit /etc/yum.repos.d/<repo>.repo and set enabled=0 or enabled=1",
-            "dnf repolist all shows both enabled and disabled repos"
-        ]
-        self.repo_name = None
-        self.action = None
 
     def generate(self, **params):
-        """Generate enable/disable repository task."""
-        repos = [
-            'epel', 'crb', 'baseos', 'appstream',
-            'rhel-10-for-x86_64-baseos-rpms',
-            'rhel-10-for-x86_64-appstream-rpms',
-        ]
-        self.repo_name = params.get('repo', random.choice(repos))
-        self.action = params.get('action', random.choice(['enable', 'disable']))
-
-        action_word = 'Enable' if self.action == 'enable' else 'Disable'
-
-        self.description = (
-            f"{action_word} a package repository:\n"
-            f"  - Repository: {self.repo_name}\n"
-            f"  - Action: {self.action}\n"
-            f"  - Ensure the change is persistent across reboots"
-        )
-
-        self.hints = [
-            f"dnf config-manager --set-{self.action}d {self.repo_name}",
-            f"Or: edit /etc/yum.repos.d/ file and set enabled={'1' if self.action == 'enable' else '0'}",
-            "List all repos: dnf repolist all",
-            "Check specific repo: dnf repoinfo <repo>",
-        ]
-
+        self.repo_name = self.repo_id = params.get("repo", "rhcsa-toggle")
+        self.action = params.get("action", random.choice(["enable", "disable"]))
+        if self.action not in {"enable", "disable"}:
+            raise ValueError("Unsupported repository action")
+        self.params = {"repo": self.repo_id, "action": self.action}
+        self.description = f"{self.action.title()} the dedicated repository {self.repo_id} persistently."
+        self.hints = [f"Edit {REPO_DIR}/{self.repo_id}.repo and set enabled={'1' if self.action == 'enable' else '0'}.",
+                      "Verify with dnf repolist --all."]
         return self
 
+    def _fixture(self):
+        config = _mirror_configs()[0]
+        _write_fixture(self.repo_id, f"[{self.repo_id}]\nname=RHCSA toggle exercise\n"
+                       f"baseurl={config['base_url']}\ngpgcheck=1\ngpgkey={config['gpg_key_url']}\n"
+                       f"enabled={0 if self.action == 'enable' else 1}\n")
+
     def validate(self):
-        """Validate repository enable/disable state."""
-        checks = []
-        total_points = 0
-
-        result = execute_safe(['dnf', 'repolist', 'all'])
-        if not result.success:
-            checks.append(ValidationCheck(
-                name="repo_check",
-                passed=False,
-                points=0,
-                max_points=6,
-                message="Could not query repository list"
-            ))
-            return ValidationResult(self.id, False, 0, self.points, checks)
-
-        found = False
-        for line in result.stdout.splitlines():
-            if self.repo_name in line.lower():
-                found = True
-                if self.action == 'enable' and 'enabled' in line.lower():
-                    checks.append(ValidationCheck(
-                        name="repo_state",
-                        passed=True,
-                        points=6,
-                        message=f"Repository {self.repo_name} is enabled"
-                    ))
-                    total_points += 6
-                elif self.action == 'disable' and 'disabled' in line.lower():
-                    checks.append(ValidationCheck(
-                        name="repo_state",
-                        passed=True,
-                        points=6,
-                        message=f"Repository {self.repo_name} is disabled"
-                    ))
-                    total_points += 6
-                else:
-                    checks.append(ValidationCheck(
-                        name="repo_state",
-                        passed=False,
-                        points=0,
-                        max_points=6,
-                        message=f"Repository {self.repo_name} is not in the expected '{self.action}d' state"
-                    ))
-                break
-
-        if not found:
-            checks.append(ValidationCheck(
-                name="repo_state",
-                passed=False,
-                points=0,
-                max_points=6,
-                message=f"Repository {self.repo_name} not found in repolist output"
-            ))
-
-        passed = total_points >= (self.points * 0.7)
-        return ValidationResult(self.id, passed, total_points, self.points, checks)
+        section = self._section()
+        expected = self.action == "enable"
+        state = section is not None and section.get("enabled", "").lower() in (
+            {"1", "true", "yes"} if expected else {"0", "false", "no"})
+        visible, error = _visibility([self.repo_id], expected) if state else (False, "")
+        return _result(self, [_check("repo_state", state and visible, 6,
+                                      error or f"Exact repo {self.repo_id} in requested state")])
 
 
 @TaskRegistry.register("repos")
-class ConfigureBaseOSAppStreamTask(BaseTask):
-    """Configure both BaseOS and AppStream repositories - commonly seen on real exam."""
+class ConfigureBaseOSAppStreamTask(_RepoTask):
+    # This task works in a standalone lab as well; VM2 is always selected
+    # when it has been registered. The legacy metadata flag is explicit.
+    requires_lab_machine = True
+    supports_standalone = True
 
     def __init__(self):
-        super().__init__(
-            id="repo_baseos_appstream_001",
-            category="repos",
-            difficulty="exam",
-            points=15
-        )
+        super().__init__("repo_baseos_appstream_001", "repos", "exam", 15)
         self.requires_persistence = True
-        self.tags = ['exam-seen']
-        self.exam_tips = [
-            "The exam typically provides a URL for a content server",
-            "You need BOTH BaseOS and AppStream repos configured",
-            "Without these repos, you cannot install packages for other tasks",
-            "Configure repos FIRST on the exam before attempting other tasks",
-            "Common format: <server>/BaseOS/<arch>/os/ and <server>/AppStream/<arch>/os/",
-        ]
-        self.server_url = None
-        self.baseos_url = None
-        self.appstream_url = None
-        self.baseos_repo_id = None
-        self.appstream_repo_id = None
+        self.requires_lab_machine = True
+        self.tags = ["exam-seen"]
 
     def generate(self, **params):
-        """Generate BaseOS + AppStream repository configuration task."""
-        # Real distro mirror roots whose /<repo>/x86_64/os/ trees exist, so the
-        # configured repos actually resolve and `dnf repolist` shows them.
-        servers = [
-            'https://dl.rockylinux.org/pub/rocky/10',
-            'https://repo.almalinux.org/almalinux/10',
-        ]
-
-        self.server_url = params.get('server_url', random.choice(servers))
-        self.baseos_url = f"{self.server_url}/BaseOS/x86_64/os/"
-        self.appstream_url = f"{self.server_url}/AppStream/x86_64/os/"
-
-        # No 'rhel-*' names here: Reset Machine deliberately preserves repo
-        # files with the rhel-/redhat- system prefixes, so a task-created
-        # rhel-baseos.repo would survive every reset.
-        repo_id_sets = [
-            ('baseos', 'appstream'),
-            ('lab-baseos', 'lab-appstream'),
-            ('BaseOS', 'AppStream'),
-            ('local-baseos', 'local-appstream'),
-        ]
-        repo_ids = params.get('repo_ids', random.choice(repo_id_sets))
-        self.baseos_repo_id = repo_ids[0]
-        self.appstream_repo_id = repo_ids[1]
-
-        self.description = (
-            f"Configure both BaseOS and AppStream repositories:\n"
-            f"  - Content server: {self.server_url}\n"
-            f"  - BaseOS repo ID: {self.baseos_repo_id}\n"
-            f"    BaseOS URL: {self.baseos_url}\n"
-            f"  - AppStream repo ID: {self.appstream_repo_id}\n"
-            f"    AppStream URL: {self.appstream_url}\n"
-            f"  - Both repositories must be enabled\n"
-            f"  - GPG check should be disabled for both\n"
-            f"  - Create repo files in /etc/yum.repos.d/"
-        )
-
-        self.hints = [
-            "You can put both repos in one file or create separate .repo files",
-            f"File: /etc/yum.repos.d/{self.baseos_repo_id}.repo with baseurl={self.baseos_url}",
-            f"File: /etc/yum.repos.d/{self.appstream_repo_id}.repo with baseurl={self.appstream_url}",
-            "Each section needs: [repoid], name, baseurl, enabled=1, gpgcheck=0",
-            "Verify both: dnf repolist",
-        ]
-
+        version = settings.get_exam_version()
+        self.server_url = params.get("server_url", random.choice([
+            f"https://dl.rockylinux.org/pub/rocky/{version}",
+            f"https://repo.almalinux.org/almalinux/{version}",
+        ])).rstrip("/")
+        self.baseos_url = params.get("baseos_url", f"{self.server_url}/BaseOS/$basearch/os/")
+        self.appstream_url = params.get("appstream_url", f"{self.server_url}/AppStream/$basearch/os/")
+        defaults = params.get("repo_ids", ("rhcsa-baseos", "rhcsa-appstream"))
+        self.baseos_repo_id = params.get("baseos_repo_id", defaults[0])
+        self.appstream_repo_id = params.get("appstream_repo_id", defaults[1])
+        self.combined_file = "rhcsa-baseos-appstream.repo"
+        self.params = {"server_url": self.server_url, "baseos_url": self.baseos_url,
+                       "appstream_url": self.appstream_url, "repo_ids": self._ids()}
+        self.description = (f"Configure both BaseOS and AppStream repositories:\n  - Content server: {self.server_url}\n"
+                            f"  - BaseOS ID: {self.baseos_repo_id}\n    URL: {self.baseos_url}\n"
+                            f"  - AppStream ID: {self.appstream_repo_id}\n    URL: {self.appstream_url}\n"
+                            "  - Both enabled, gpgcheck=0 (exercise only). Create new .repo files; never edit system repositories.")
+        self.hints = [f"Use {REPO_DIR}/{self.combined_file} or separate {self.baseos_repo_id}.repo and {self.appstream_repo_id}.repo.",
+                      "Each section needs name, baseurl, enabled=1, gpgcheck=0. DNF expands $basearch.",
+                      "Verify: dnf repolist"]
         return self
 
+    def _ids(self):
+        return [self.baseos_repo_id, self.appstream_repo_id]
+
     def validate(self):
-        """Validate both BaseOS and AppStream repositories are configured."""
+        files = _repo_files()
+        base = _find(self.baseos_repo_id, files)
+        app = _find(self.appstream_repo_id, files)
         checks = []
-        total_points = 0
-
-        # Validate BaseOS repo
-        baseos_file_found = False
-        # Check common file locations
-        for fname in [f'{self.baseos_repo_id}.repo', 'local.repo', 'rhel.repo',
-                      'baseos.repo', 'BaseOS.repo', 'exam.repo']:
-            repo_path = f'/etc/yum.repos.d/{fname}'
-            result = execute_safe(['grep', '-l', f'\\[{self.baseos_repo_id}\\]', repo_path])
-            if result.success:
-                baseos_file_found = True
-                break
-
-        if not baseos_file_found:
-            # Broader search in all .repo files
-            result = execute_safe(['grep', '-rl', self.baseos_url, '/etc/yum.repos.d/'])
-            if result.success and result.stdout.strip():
-                baseos_file_found = True
-
-        # Check 1: BaseOS repo file exists (3 points)
-        if baseos_file_found:
-            checks.append(ValidationCheck(
-                name="baseos_repo_file",
-                passed=True,
-                points=3,
-                message="BaseOS repository file found"
-            ))
-            total_points += 3
-        else:
-            checks.append(ValidationCheck(
-                name="baseos_repo_file",
-                passed=False,
-                points=0,
-                max_points=3,
-                message="BaseOS repository file not found in /etc/yum.repos.d/"
-            ))
-
-        # Check 2: BaseOS baseurl correct (3 points)
-        result = execute_safe(['grep', '-r', self.baseos_url, '/etc/yum.repos.d/'])
-        if result.success and self.baseos_url in result.stdout:
-            checks.append(ValidationCheck(
-                name="baseos_baseurl",
-                passed=True,
-                points=3,
-                message=f"BaseOS baseurl correctly configured"
-            ))
-            total_points += 3
-        else:
-            checks.append(ValidationCheck(
-                name="baseos_baseurl",
-                passed=False,
-                points=0,
-                max_points=3,
-                message=f"BaseOS baseurl ({self.baseos_url}) not found"
-            ))
-
-        # Validate AppStream repo
-        appstream_file_found = False
-        for fname in [f'{self.appstream_repo_id}.repo', 'local.repo', 'rhel.repo',
-                      'appstream.repo', 'AppStream.repo', 'exam.repo']:
-            repo_path = f'/etc/yum.repos.d/{fname}'
-            result = execute_safe(['grep', '-l', f'\\[{self.appstream_repo_id}\\]', repo_path])
-            if result.success:
-                appstream_file_found = True
-                break
-
-        if not appstream_file_found:
-            result = execute_safe(['grep', '-rl', self.appstream_url, '/etc/yum.repos.d/'])
-            if result.success and result.stdout.strip():
-                appstream_file_found = True
-
-        # Check 3: AppStream repo file exists (3 points)
-        if appstream_file_found:
-            checks.append(ValidationCheck(
-                name="appstream_repo_file",
-                passed=True,
-                points=3,
-                message="AppStream repository file found"
-            ))
-            total_points += 3
-        else:
-            checks.append(ValidationCheck(
-                name="appstream_repo_file",
-                passed=False,
-                points=0,
-                max_points=3,
-                message="AppStream repository file not found in /etc/yum.repos.d/"
-            ))
-
-        # Check 4: AppStream baseurl correct (3 points)
-        result = execute_safe(['grep', '-r', self.appstream_url, '/etc/yum.repos.d/'])
-        if result.success and self.appstream_url in result.stdout:
-            checks.append(ValidationCheck(
-                name="appstream_baseurl",
-                passed=True,
-                points=3,
-                message="AppStream baseurl correctly configured"
-            ))
-            total_points += 3
-        else:
-            checks.append(ValidationCheck(
-                name="appstream_baseurl",
-                passed=False,
-                points=0,
-                max_points=3,
-                message=f"AppStream baseurl ({self.appstream_url}) not found"
-            ))
-
-        # Check 5: Both repos visible in dnf repolist (3 points)
-        result = execute_safe(['dnf', 'repolist'])
-        repolist_output = f"{result.stdout}\n{result.stderr}"
-
-        if repolist_output.strip():
-            stdout_lower = repolist_output.lower()
-            baseos_visible = (self.baseos_repo_id.lower() in stdout_lower or
-                              'baseos' in stdout_lower)
-            appstream_visible = (self.appstream_repo_id.lower() in stdout_lower or
-                                 'appstream' in stdout_lower)
-            if baseos_visible and appstream_visible:
-                checks.append(ValidationCheck(
-                    name="repos_visible",
-                    passed=True,
-                    points=3,
-                    message="Both BaseOS and AppStream repos are visible in dnf repolist"
-                ))
-                total_points += 3
-            elif baseos_visible or appstream_visible:
-                checks.append(ValidationCheck(
-                    name="repos_visible",
-                    passed=False,
-                    points=1,
-                    max_points=3,
-                    message="Only one of the two repos is visible in dnf repolist"
-                ))
-                total_points += 1
-            else:
-                checks.append(ValidationCheck(
-                    name="repos_visible",
-                    passed=False,
-                    points=0,
-                    max_points=3,
-                    message="Neither repo is visible in dnf repolist"
-                ))
-        else:
-            checks.append(ValidationCheck(
-                name="repos_visible",
-                passed=False,
-                points=0,
-                max_points=3,
-                message="Could not run dnf repolist"
-            ))
-
-        passed = total_points >= (self.points * 0.7)
-        return ValidationResult(self.id, passed, total_points, self.points, checks)
+        for name, section, url in [("baseos", base, self.baseos_url), ("appstream", app, self.appstream_url)]:
+            checks.extend([
+                _check(f"{name}_repo_file", section is not None and bool((section or {}).get("name")),
+                       3, f"{name}: exact, unique repository section and name"),
+                _check(f"{name}_baseurl", _url_matches((section or {}).get("baseurl"), url),
+                       3, f"{name}: correct Base URL"),
+            ])
+        config_ok = all(_enabled(section) and _gpg(section, 0) for section in (base, app))
+        visible, error = _visibility(self._ids()) if config_ok else (False, "")
+        checks.append(_check("repos_visible", config_ok and visible, 3,
+                             error or "Both exact IDs enabled, gpgcheck=0 and visible in DNF"))
+        return _result(self, checks)
 
 
 @TaskRegistry.register("repos")
-class TroubleshootBrokenRepoTask(BaseTask):
-    """Troubleshoot and fix a misconfigured repository."""
-
+class TroubleshootBrokenRepoTask(_RepoTask):
     def __init__(self):
-        super().__init__(
-            id="repo_troubleshoot_001",
-            category="repos",
-            difficulty="hard",
-            points=15
-        )
-        self.requires_persistence = False
-        self.tags = []
-        self.exam_tips = [
-            "Common repo issues: wrong URL, missing gpgkey, typos in enabled/gpgcheck",
-            "Use 'dnf repolist -v' for verbose repo info",
-            "Use 'dnf clean all' after fixing repo files",
-            "Check /var/log/dnf.log for error details",
-        ]
-        self.repo_id = None
-        self.repo_file = None
-        self.break_type = None
-        self.correct_url = None
-        self.broken_url = None
+        super().__init__("repo_troubleshoot_001", "repos", "hard", 15)
 
     def generate(self, **params):
-        """Generate a troubleshooting task for a broken repository."""
-        # Real, reachable correct URLs so a fixed repo actually resolves (and an
-        # enabled broken one doesn't poison dnf for other tasks).
-        break_scenarios = [
-            {
-                'repo_id': 'broken-baseos',
-                'break_type': 'wrong_url',
-                'correct_url': 'https://dl.rockylinux.org/pub/rocky/10/BaseOS/x86_64/os/',
-                'broken_url': 'https://dl.rockylinux.org/pub/rocky/9/BaseOS/x86_64/os/',
-                'desc': 'The BaseOS URL points to the wrong major version (9 instead of 10)',
-            },
-            {
-                'repo_id': 'broken-appstream',
-                'break_type': 'missing_baseurl',
-                'correct_url': 'https://repo.almalinux.org/almalinux/10/AppStream/x86_64/os/',
-                'broken_url': '',
-                'desc': 'The AppStream repository has no baseurl configured',
-            },
-            {
-                'repo_id': 'broken-epel',
-                'break_type': 'disabled',
-                'correct_url': 'https://dl.fedoraproject.org/pub/epel/10/Everything/x86_64/',
-                'broken_url': 'https://dl.fedoraproject.org/pub/epel/10/Everything/x86_64/',
-                'desc': 'The EPEL repository exists but is disabled (enabled=0)',
-            },
-            {
-                'repo_id': 'broken-extras',
-                'break_type': 'bad_gpgkey',
-                'correct_url': 'https://dl.rockylinux.org/pub/rocky/10/extras/x86_64/os/',
-                'broken_url': 'https://dl.rockylinux.org/pub/rocky/10/extras/x86_64/os/',
-                'desc': 'The extras repository has an invalid GPG key path',
-            },
-            {
-                'repo_id': 'broken-crb',
-                'break_type': 'typo_enabled',
-                'correct_url': 'https://repo.almalinux.org/almalinux/10/CRB/x86_64/os/',
-                'broken_url': 'https://repo.almalinux.org/almalinux/10/CRB/x86_64/os/',
-                'desc': 'The CRB repository has a typo (enbled=1 instead of enabled=1)',
-            },
-        ]
-
-        scenario = params.get('scenario', random.choice(break_scenarios))
-        self.repo_id = scenario['repo_id']
-        self.break_type = scenario['break_type']
-        self.correct_url = scenario['correct_url']
-        self.broken_url = scenario['broken_url']
-        self.repo_file = f'/etc/yum.repos.d/{self.repo_id}.repo'
-
-        self.description = (
-            f"A repository is misconfigured and not working properly:\n"
-            f"  - Repository file: {self.repo_file}\n"
-            f"  - Problem: {scenario['desc']}\n"
-            f"  - Expected base URL: {self.correct_url}\n"
-            f"  - Fix the repository so that:\n"
-            f"    * The repo ID is {self.repo_id}\n"
-            f"    * The baseurl is {self.correct_url}\n"
-            f"    * The repository is enabled\n"
-            f"    * Run 'dnf clean all' after fixing"
-        )
-
-        self.hints = [
-            f"Check the repo file: cat {self.repo_file}",
-            f"Look for errors in the file format",
-            f"Ensure baseurl={self.correct_url}",
-            "Ensure enabled=1 (check for typos)",
-            "After fixing: dnf clean all && dnf repolist",
-        ]
-
+        config = _mirror_configs()[0]
+        mode = random.choice(["wrong_url", "missing_baseurl", "disabled", "bad_gpgkey", "typo_enabled"])
+        default = {"repo_id": f"rhcsa-broken-{mode}", "break_type": mode,
+                   "correct_url": config["base_url"], "broken_url": "",
+                   "gpg_key_url": config["gpg_key_url"]}
+        scenario = params.get("scenario", default)
+        self.repo_id, self.break_type, self.correct_url = (scenario[k] for k in ("repo_id", "break_type", "correct_url"))
+        self.broken_url = scenario.get("broken_url", "")
+        self.gpg_key_url = scenario.get("gpg_key_url", config["gpg_key_url"])
+        self.repo_file = f"{REPO_DIR}/{self.repo_id}.repo"
+        self.params = {"scenario": scenario}
+        self.description = (f"Repair the dedicated repository {self.repo_file}.\n"
+                            f"  - ID: {self.repo_id}; expected Base URL: {self.correct_url}\n"
+                            f"  - Enable repository and set gpgcheck=1, gpgkey={self.gpg_key_url}.")
+        self.hints = ["Inspect the actual INI section, URL, enabled setting and GPG key.",
+                      "Verify with dnf repolist. Do not change system repositories."]
         return self
 
+    def _fixture(self):
+        url = self.correct_url
+        if self.break_type == "wrong_url":
+            url = self.broken_url or self.correct_url.replace("/BaseOS/", "/incorrect/")
+        elif self.break_type == "missing_baseurl":
+            url = ""
+        key = "file:///nonexistent" if self.break_type == "bad_gpgkey" else self.gpg_key_url
+        # Disabled while broken, so unrelated package tasks remain usable.
+        _write_fixture(self.repo_id, f"[{self.repo_id}]\nname=RHCSA broken repository\n"
+                       f"baseurl={url}\nenabled=0\ngpgcheck=1\ngpgkey={key}\n")
+
     def validate(self):
-        """Validate that the broken repository has been fixed."""
-        checks = []
-        total_points = 0
-
-        # Check 1: Repo file exists (2 points)
-        result = execute_safe(['test', '-f', self.repo_file])
-        if not result.success:
-            checks.append(ValidationCheck(
-                name="repo_file_exists",
-                passed=False,
-                points=0,
-                max_points=2,
-                message=f"Repository file {self.repo_file} not found"
-            ))
-            return ValidationResult(self.id, False, 0, self.points, checks)
-
-        checks.append(ValidationCheck(
-            name="repo_file_exists",
-            passed=True,
-            points=2,
-            message=f"Repository file {self.repo_file} exists"
-        ))
-        total_points += 2
-
-        # Check 2: Correct repo section (2 points)
-        result = execute_safe(['grep', '-c', f'\\[{self.repo_id}\\]', self.repo_file])
-        if result.success and result.stdout.strip() != '0':
-            checks.append(ValidationCheck(
-                name="repo_section",
-                passed=True,
-                points=2,
-                message=f"Repository section [{self.repo_id}] found"
-            ))
-            total_points += 2
-        else:
-            checks.append(ValidationCheck(
-                name="repo_section",
-                passed=False,
-                points=0,
-                max_points=2,
-                message=f"Repository section [{self.repo_id}] not found"
-            ))
-
-        # Check 3: Correct baseurl (4 points)
-        result = execute_safe(['grep', '-c', f'baseurl={self.correct_url}', self.repo_file])
-        if result.success and result.stdout.strip() != '0':
-            checks.append(ValidationCheck(
-                name="baseurl_fixed",
-                passed=True,
-                points=4,
-                message="Base URL has been corrected"
-            ))
-            total_points += 4
-        else:
-            checks.append(ValidationCheck(
-                name="baseurl_fixed",
-                passed=False,
-                points=0,
-                max_points=4,
-                message=f"baseurl={self.correct_url} not found in repo file"
-            ))
-
-        # Check 4: Repository is enabled (3 points)
-        result = execute_safe(['grep', '-c', 'enabled=1', self.repo_file])
-        if result.success and result.stdout.strip() != '0':
-            checks.append(ValidationCheck(
-                name="repo_enabled",
-                passed=True,
-                points=3,
-                message="Repository is enabled (enabled=1)"
-            ))
-            total_points += 3
-        else:
-            checks.append(ValidationCheck(
-                name="repo_enabled",
-                passed=False,
-                points=0,
-                max_points=3,
-                message="Repository is not enabled (enabled=1 not found)"
-            ))
-
-        # Check 5: Repo visible in dnf repolist (4 points)
-        result = execute_safe(['dnf', 'repolist'])
-        if result.success and self.repo_id in result.stdout:
-            checks.append(ValidationCheck(
-                name="repo_visible",
-                passed=True,
-                points=4,
-                message=f"Repository {self.repo_id} is visible in dnf repolist"
-            ))
-            total_points += 4
-        else:
-            checks.append(ValidationCheck(
-                name="repo_visible",
-                passed=False,
-                points=0,
-                max_points=4,
-                message=f"Repository {self.repo_id} is not visible in dnf repolist"
-            ))
-
-        passed = total_points >= (self.points * 0.7)
-        return ValidationResult(self.id, passed, total_points, self.points, checks)
+        section = self._section()
+        data = section or {}
+        valid_key = _gpg(section, 1) and _url_matches(data.get("gpgkey"), self.gpg_key_url)
+        enabled = _enabled(section)
+        visible, error = _visibility([self.repo_id]) if enabled else (False, "")
+        return _result(self, [
+            _check("repo_file_exists", section is not None, 2, "Exact repository file and section"),
+            _check("repo_section", bool(data.get("name")), 2, "Repository name"),
+            _check("baseurl_fixed", _url_matches(data.get("baseurl"), self.correct_url), 4, "Correct Base URL"),
+            _check("repo_enabled", enabled and valid_key, 3, "Enabled and correct GPG verification"),
+            _check("repo_visible", visible, 4, error or "Exact repository ID visible in DNF"),
+        ])
 
 
 @TaskRegistry.register("repos")
-class AddThirdPartyRepoTask(BaseTask):
-    """Add a third-party repository with full configuration."""
-
+class AddThirdPartyRepoTask(_RepoTask):
     def __init__(self):
-        super().__init__(
-            id="repo_thirdparty_001",
-            category="repos",
-            difficulty="medium",
-            points=10
-        )
+        super().__init__("repo_thirdparty_001", "repos", "medium", 10)
         self.requires_persistence = True
-        self.tags = []
-        self.exam_tips = [
-            "Third-party repos often require importing a GPG key",
-            "Use dnf config-manager --add-repo for quick setup",
-            "Always verify with dnf repolist after adding",
-            "Some repos may also require enabling CRB/PowerTools"
-        ]
-        self.repo_id = None
-        self.repo_name = None
-        self.base_url = None
-        self.gpgcheck = None
-        self.gpg_key_url = None
-        self._repo_file_existed_before = False
-        self._repo_file_content_before = None
 
     def generate(self, **params):
-        """Generate a third-party repository addition task using a real,
-        reachable third-party repo (with a real GPG key) from REAL_REPOS."""
-        # Third-party = not the distro core rebuilds (Rocky/Alma BaseOS etc.).
-        third_party = [r for r in REAL_REPOS_WITH_GPG
-                       if not r['repo_id'].startswith(('rocky10', 'alma10'))]
-
-        config = params.get('config', random.choice(third_party))
-        self.repo_id = config['repo_id']
-        self.repo_name = config['repo_name']
-        self.base_url = config['base_url']
-        self.gpgcheck = config.get('gpgcheck', 1)
-        self.gpg_key_url = config['gpg_key_url']
-
-        repo_path = target_fs.path(f"/etc/yum.repos.d/{self.repo_id}.repo")
-        try:
-            self._repo_file_existed_before = repo_path.exists()
-            self._repo_file_content_before = (
-                repo_path.read_text() if repo_path.exists() else None
-            )
-        except OSError:
-            self._repo_file_existed_before = False
-            self._repo_file_content_before = None
-
-        gpg_info = ""
-        if self.gpgcheck:
-            gpg_info = (
-                f"  - GPG check: enabled\n"
-                f"  - GPG key: {self.gpg_key_url}\n"
-            )
-        else:
-            gpg_info = "  - GPG check: disabled\n"
-
-        self.description = (
-            f"Add a third-party package repository:\n"
-            f"  - Repository ID: {self.repo_id}\n"
-            f"  - Repository name: {self.repo_name}\n"
-            f"  - Base URL: {self.base_url}\n"
-            f"{gpg_info}"
-            f"  - The repository must be enabled\n"
-            f"  - Create file: /etc/yum.repos.d/{self.repo_id}.repo"
-        )
-
-        self.hints = [
-            f"Create /etc/yum.repos.d/{self.repo_id}.repo",
-            f"Format:\n[{self.repo_id}]\nname={self.repo_name}\n"
-            f"baseurl={self.base_url}\nenabled=1\n"
-            f"gpgcheck={self.gpgcheck}\ngpgkey={self.gpg_key_url}",
-            f"Or quick add: dnf config-manager --add-repo {self.base_url}",
-            "Verify: dnf repolist",
-        ]
-
+        config = _config(params, "thirdparty", third_party=True)
+        self.repo_id, self.repo_name, self.base_url, self.gpg_key_url = (
+            config[k] for k in ("repo_id", "repo_name", "base_url", "gpg_key_url"))
+        self.gpgcheck = config.get("gpgcheck", 1)
+        self.params = {"config": config}
+        self.description = (f"Add a third-party repository with ID {self.repo_id}.\n"
+                            f"  - Name: {self.repo_name}\n  - URL: {self.base_url}\n"
+                            f"  - enabled=1, gpgcheck={self.gpgcheck}, gpgkey={self.gpg_key_url}\n"
+                            f"  - Create {REPO_DIR}/{self.repo_id}.repo")
+        self.hints = ["Use the exact requested ID and configure the GPG key.",
+                      "Verify with dnf repolist."]
         return self
 
     def validate(self):
-        """Validate third-party repository configuration."""
-        checks = []
-        total_points = 0
-        repo_file = f'/etc/yum.repos.d/{self.repo_id}.repo'
-
-        # Check 1: Repo file exists (2 points)
-        # Also check for auto-generated filename from dnf config-manager
-        result = execute_safe(['test', '-f', repo_file])
-        file_found = result.success
-        actual_file = repo_file
-
-        if not file_found:
-            # dnf config-manager creates files named after the URL
-            result2 = execute_safe(['grep', '-rl', self.base_url, '/etc/yum.repos.d/'])
-            if result2.success and result2.stdout.strip():
-                file_found = True
-                actual_file = result2.stdout.strip().splitlines()[0]
-
-        if file_found:
-            checks.append(ValidationCheck(
-                name="repo_file_exists",
-                passed=True,
-                points=2,
-                message=f"Repository file found: {actual_file}"
-            ))
-            total_points += 2
-        else:
-            checks.append(ValidationCheck(
-                name="repo_file_exists",
-                passed=False,
-                points=0,
-                max_points=2,
-                message=f"No repo file found for {self.repo_id}"
-            ))
-            return ValidationResult(self.id, False, 0, self.points, checks)
-
-        # Check 2: baseurl configured (3 points)
-        result = execute_safe(['grep', '-c', f'baseurl={self.base_url}', actual_file])
-        if result.success and result.stdout.strip() != '0':
-            checks.append(ValidationCheck(
-                name="baseurl_correct",
-                passed=True,
-                points=3,
-                message="Base URL correctly configured"
-            ))
-            total_points += 3
-        else:
-            result2 = execute_safe(['grep', '-c', 'baseurl=', actual_file])
-            if result2.success and result2.stdout.strip() != '0':
-                checks.append(ValidationCheck(
-                    name="baseurl_correct",
-                    passed=False,
-                    points=1,
-                    max_points=3,
-                    message="baseurl present but does not match expected URL"
-                ))
-                total_points += 1
-            else:
-                checks.append(ValidationCheck(
-                    name="baseurl_correct",
-                    passed=False,
-                    points=0,
-                    max_points=3,
-                    message="baseurl not found in repo file"
-                ))
-
-        # Check 3: enabled=1 (2 points)
-        result = execute_safe(['grep', '-c', 'enabled=1', actual_file])
-        if result.success and result.stdout.strip() != '0':
-            checks.append(ValidationCheck(
-                name="repo_enabled",
-                passed=True,
-                points=2,
-                message="Repository is enabled"
-            ))
-            total_points += 2
-        else:
-            checks.append(ValidationCheck(
-                name="repo_enabled",
-                passed=False,
-                points=0,
-                max_points=2,
-                message="Repository is not enabled (enabled=1 not found)"
-            ))
-
-        # Check 4: gpgcheck and gpgkey (3 points)
-        if self.gpgcheck:
-            result = execute_safe(['grep', '-c', 'gpgcheck=1', actual_file])
-            gpg_ok = result.success and result.stdout.strip() != '0'
-            result2 = execute_safe(['grep', '-c', 'gpgkey=', actual_file])
-            key_ok = result2.success and result2.stdout.strip() != '0'
-
-            if gpg_ok and key_ok:
-                checks.append(ValidationCheck(
-                    name="gpg_configured",
-                    passed=True,
-                    points=3,
-                    message="GPG check enabled and key configured"
-                ))
-                total_points += 3
-            elif gpg_ok:
-                checks.append(ValidationCheck(
-                    name="gpg_configured",
-                    passed=False,
-                    points=1,
-                    max_points=3,
-                    message="gpgcheck=1 set but gpgkey not configured"
-                ))
-                total_points += 1
-            else:
-                checks.append(ValidationCheck(
-                    name="gpg_configured",
-                    passed=False,
-                    points=0,
-                    max_points=3,
-                    message="GPG checking not properly configured"
-                ))
-        else:
-            result = execute_safe(['grep', '-c', 'gpgcheck=0', actual_file])
-            if result.success and result.stdout.strip() != '0':
-                checks.append(ValidationCheck(
-                    name="gpg_configured",
-                    passed=True,
-                    points=3,
-                    message="GPG check correctly disabled"
-                ))
-                total_points += 3
-            else:
-                checks.append(ValidationCheck(
-                    name="gpg_configured",
-                    passed=False,
-                    points=0,
-                    max_points=3,
-                    message="gpgcheck setting not correct"
-                ))
-
-        # An already-existing repository must not count as work completed
-        # by the candidate.
-        passed = (
-            total_points >= (self.points * 0.7)
-            and not self._repo_file_existed_before
-        )
-        return ValidationResult(self.id, passed, total_points, self.points, checks)
+        section = self._section()
+        data = section or {}
+        configured = data.get("name") == self.repo_name and _url_matches(data.get("baseurl"), self.base_url) and _enabled(section) and _gpg(section, self.gpgcheck) and (not self.gpgcheck or _url_matches(data.get("gpgkey"), self.gpg_key_url))
+        visible, error = _visibility([self.repo_id]) if configured else (False, "")
+        return _result(self, [
+            _check("repo_file_exists", section is not None and data.get("name") == self.repo_name, 2, "Exact ID and name"),
+            _check("baseurl_correct", _url_matches(data.get("baseurl"), self.base_url), 3, "Expected Base URL"),
+            _check("repo_enabled", _enabled(section) and visible, 2, error or "Enabled and exact ID visible in DNF"),
+            _check("gpg_configured", _gpg(section, self.gpgcheck) and
+                   (not self.gpgcheck or _url_matches(data.get("gpgkey"), self.gpg_key_url)), 3, "Correct GPG settings"),
+        ])

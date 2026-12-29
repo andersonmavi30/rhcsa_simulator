@@ -460,7 +460,8 @@ def target_for_task(task, timeout=120):
     lab_cfg = lab_machine.load_config() or {}
     # An implicitly adopted NFS link is not a distinct practice VM. Legacy
     # NFS-only installations run client operations on the controller.
-    if explicit_role == "practice_vm" and lab_cfg.get("adopted_from") == "nfs_server":
+    if lab_cfg.get("adopted_from") == "nfs_server" and (
+            explicit_role == "practice_vm" or not getattr(task, "requires_lab_machine", False)):
         return local_target(timeout=timeout), "vm1"
 
 

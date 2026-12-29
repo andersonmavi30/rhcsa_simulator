@@ -111,10 +111,11 @@ def _target_host(task):
     machine are grouped separately from the ones on this box.
     """
     target = getattr(task, 'execution_target', None)
-    if target is not None and getattr(target, 'is_remote', False):
-        host = getattr(target, 'host', None)
-        if host:
-            return host
+    if target is not None:
+        if getattr(target, 'is_remote', False):
+            host = getattr(target, 'host', None)
+            return host or 'the assigned lab machine'
+        return _local_host()
     if getattr(task, 'requires_lab_machine', False):
         try:
             from core import lab_machine

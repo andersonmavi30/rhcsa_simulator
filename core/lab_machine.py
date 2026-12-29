@@ -35,9 +35,17 @@ def load_config():
     NFS-server link so users who already set that up are linked implicitly."""
     try:
         with open(CONFIG_PATH) as fh:
-            return json.load(fh)
-    except Exception:
-        pass
+            config = json.load(fh)
+    except FileNotFoundError:
+        config = None
+    except (OSError, ValueError) as exc:
+        raise RuntimeError("Invalid practice VM registration; repair it in Setup before running tasks") from exc
+    else:
+        if (not isinstance(config, dict) or not isinstance(config.get("host"), str)
+                or not config["host"].strip() or config["host"].startswith("-")
+                or any(ch.isspace() for ch in config["host"])):
+            raise RuntimeError("Invalid practice VM registration; repair it in Setup before running tasks")
+        return config
     # Adopt the NFS server link if one exists (same box, per design).
     try:
         from core import nfs_server

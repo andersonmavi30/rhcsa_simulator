@@ -3,7 +3,7 @@ Full system reset — return a RHEL box to a near-blank, exam-ready state.
 
 Unlike the lighter "System Reset" (which removes only known practice
 artifacts), this strips the machine of the extra software and configuration a
-box accumulates — third-party DNF repos, Flatpak apps/remotes, leftover lab
+box accumulates — simulator-owned DNF repos, Flatpak apps/remotes, leftover lab
 files, practice users, simulator-owned scheduled jobs, known practice autofs
 maps, tuned changes, NFS exports
 — so what remains is a basic RHEL install.
@@ -11,7 +11,7 @@ maps, tuned changes, NFS exports
 Deliberately PRESERVED (never touched here):
   * the rhcsa-simulator itself (its repo directory and data)
   * GitHub/SSH connectivity: ~/.config/gh, ~/.ssh, git config, and the
-    subscription-manager RHEL system repos (rhel-*, redhat-*, redhat.repo)
+    distribution and non-simulator DNF repositories
   * networking, firewall, SELinux, and the system disk / system swap
   * login users below UID 1000 and any non-practice accounts
   * unrelated scripts, cron/at jobs, and custom Autofs configuration
@@ -28,10 +28,6 @@ logger_prefix = "full_reset"
 
 # The simulator's own tree — must survive the reset.
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-# RHEL system repo files kept as-is (managed by subscription-manager).
-_KEEP_REPO_FILES = {'redhat.repo'}
-_KEEP_REPO_PREFIXES = ('rhel-', 'redhat-')
 
 # Practice user/group name patterns — must mirror the generators in tasks/.
 # Prefix + 1-2 digit suffix, or a small set of fixed names. Never matches a
@@ -93,25 +89,29 @@ def _noop(_msg):
 # ── Repos ────────────────────────────────────────────────────────────────────
 
 def list_nondefault_repos():
-    """Third-party .repo files under /etc/yum.repos.d (RHEL system repos kept)."""
-    # Task-created repo files are removable even when their name collides with
-    # a protected system prefix (older task builds generated rhel-baseos/
-    # rhel-appstream; real RHEL repos only ever live in redhat.repo).
+    """Only simulator-namespaced, regular repository files with owned IDs.
+
+    Preserve distro and user/vendor repositories (including ambiguous older
+    exercise names). The per-task recovery path normally removes these first.
+    """
+    from tasks.repos import _parse
+    import configparser
+    out, directory = [], '/etc/yum.repos.d'
     try:
-        from core.lab_cleanup import _PRACTICE_REPO_SET
-    except Exception:
-        _PRACTICE_REPO_SET = set()
-    out, d = [], '/etc/yum.repos.d'
-    try:
-        for f in sorted(os.listdir(d)):
-            if not f.endswith('.repo'):
+        for name in sorted(os.listdir(directory)):
+            if not re.fullmatch(r"rhcsa-[A-Za-z0-9_.-]+\.repo", name):
                 continue
-            full = os.path.join(d, f)
-            if full not in _PRACTICE_REPO_SET and (
-                    f in _KEEP_REPO_FILES or f.startswith(_KEEP_REPO_PREFIXES)):
+            path = os.path.join(directory, name)
+            if os.path.islink(path) or not os.path.isfile(path):
                 continue
-            out.append(full)
-    except Exception:
+            try:
+                with open(path, encoding="utf-8") as handle:
+                    sections = _parse(handle.read())
+            except (OSError, configparser.Error):
+                continue
+            if sections and all(re.fullmatch(r"rhcsa-[A-Za-z0-9_.-]+", rid) for rid in sections):
+                out.append(path)
+    except OSError:
         pass
     return out
 

@@ -22,7 +22,9 @@ def _fake_execute_safe(repo_file, real_path):
     """Run the real grep/test commands against a temp file standing in for
     the repo file path the task hardcodes."""
 
-    def _exec(cmd):
+    def _exec(cmd, timeout=None):
+        if cmd[0] == "dnf":
+            return ExecutionResult(0, "google-cloud-cli Google Cloud CLI\n", "", True)
         cmd = [real_path if part == repo_file else part for part in cmd]
         result = subprocess.run(cmd, capture_output=True, text=True)
         return ExecutionResult(
@@ -58,7 +60,8 @@ class TestConfigureRepoTaskWhitespace:
             f.write(content)
             real_path = f.name
         try:
-            with patch('tasks.repos.execute_safe', _fake_execute_safe(repo_file, real_path)):
+            with patch('tasks.repos.execute_safe', _fake_execute_safe(repo_file, real_path)), \
+                 patch('core.target_fs.listdir', return_value=[task.repo_id + '.repo']):
                 return task.validate()
         finally:
             import os

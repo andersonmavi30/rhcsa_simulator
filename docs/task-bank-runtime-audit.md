@@ -153,3 +153,65 @@ These tests exercise all 204 registered classes through the existing bank-wide
 contracts plus targeted success and failure scenarios. They do not claim all
 204 exercises were completed positively against live RHEL 9/10. Live
 acceptance remains pending; no real lab hosts were contacted in this re-audit.
+
+## Repository and portability re-audit (2026-12-29 afternoon)
+
+The live report showed 12/15 on `repo_baseos_appstream_001` despite both
+requested repositories appearing in the candidate's interactive DNF list.
+The original validator used the generic **5-second** subprocess timeout even
+for SSH and DNF. This is a concrete failure path; the exact cause of the
+particular live DNF failure cannot be established from the abbreviated error
+message. The registered execution target is already set by the task lifecycle;
+`requires_lab_machine` alone does not change command routing.
+
+- All six repository tasks now use a common section-aware INI parser and
+  require exact repo IDs, expected URLs, explicit enabled/GPG settings and
+  successful DNF visibility. Both split and combined BaseOS/AppStream files
+  are accepted; duplicates, comments, unrelated IDs, disabled repos,
+  incorrect keys, failed commands and stderr-only output cannot pass.
+- The requested `requires_lab_machine=True` is set, with a real
+  `practice_vm` role. Standalone remains supported when no VM2 is linked;
+  a legacy NFS-only link is no longer mistaken for VM2 by ordinary tasks.
+  GUI and CLI report the actual assignment. Corrupt explicit VM registration
+  fails closed instead of silently switching to the controller.
+- DNF repository listing receives 90 seconds and uses a narrowly allowed,
+  plugin-free read-only query; a compatibility fallback also requires exit 0.
+  General remote read-only commands receive a 30-second default while local
+  commands retain their original timeout. The error is included in feedback.
+- Default exercises use dedicated `rhcsa-*` IDs, version-aware Rocky/Alma
+  mirror roots and DNF's `$basearch` variable (literal target architecture is
+  also accepted). Explicit custom/local URLs and IDs remain valid for reading
+  and grading. The exact requested ID/name/section matters, not the machine's
+  personal IP or the names of its system repositories.
+- Enable/disable and broken-repository tasks prepare actual dedicated fixture
+  files, not the OS BaseOS/AppStream repositories or imaginary faults. The
+  fault record precedes setup; cleanup only removes new owned files/sections.
+  Normal reset no longer deletes EPEL, Docker, Rocky, Alma or other ambiguous
+  repo names. The explicit machine reset preserves non-simulator repos too.
+- The bank-wide negative regression now fails if an exercised legitimate
+  validation command is rejected by the read-only executor. This found an
+  additional defect: RPM mistook the package name `vim-enhanced` for an erase
+  flag. Query options are checked as tokens. Added strict read-only guards for
+  crontab, find, parted and bash, plus architecture-only uname queries.
+- All 198 previously tracked Python files parsed and compiled; the direct
+  local-call scan in tasks/validators found only controller-owned fault-record
+  I/O and the local execution branch of SafeCommandExecutor. The task-bank
+  CSV was regenerated with new repo setup and validation paths. This is static
+  and emulated evidence, not a full positive RHEL run of all 204 tasks.
+
+### Reproduce the new acceptance evidence
+
+```bash
+python -m pytest -q tests/e2e/test_repo_lab_emulation.py
+python -m pytest -q --configured-controller
+python -m pytest -q
+```
+
+The new subprocess fake-SSH test runs the actual filesystem protocol against
+isolated files, derives DNF evidence from those files, and grades each of the
+six repo tasks in both exam versions, including correct, incorrect, initial,
+persistent (revalidation) and cleanup paths. It uses x86_64 and aarch64
+fixtures, distinct VM2/VM3 addresses, and verifies the original system repo
+byte-for-byte. The emulator does not run actual DNF, RPM transactions or a real
+reboot. A complete physical RHEL 9/10 acceptance run remains necessary before
+a Main PR; no claim of guaranteed passing every live configuration is made.

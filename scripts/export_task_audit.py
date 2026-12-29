@@ -18,13 +18,14 @@ def calls(function):
     return "; ".join(sorted({ast.unparse(node.func) for node in ast.walk(tree)
                              if isinstance(node, ast.Call)
                              and any(x in ast.unparse(node.func) for x in (
-                                 "execute", "target_fs", "validate_", "get_", "_run", "_unit_has"
+                                 "execute", "target_fs", "validate_", "get_", "_run", "_unit_has",
+                                 "_repo_files", "_find", "_section", "_visibility", "_url_matches"
                              ))}))
 
 
 def main():
     TaskRegistry.initialize()
-    writer = csv.writer(sys.stdout)
+    writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow(["domain", "category", "task_id", "class", "source", "role",
                      "v9", "v10", "learn", "practice", "adaptive", "exam", "challenge",
                      "points", "setup", "fault", "persistence", "reboot",
