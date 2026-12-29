@@ -86,3 +86,18 @@ Additional review details:
   number, not a number embedded in unrelated text.
 - Service selections avoid hardware-dependent and SSH-critical units. Package
   requirements follow the selected service and are offered on the assigned VM.
+
+### Post-reboot and version-selection follow-up
+
+- Explicit VM3 requests fail if VM3 is not configured; they never silently
+  route to VM2 or VM1.
+- SSH script transport failure invalidates a post-reboot verdict even if a
+  task-specific check incorrectly interprets missing evidence as success.
+- A real VM2 reboot from Practice is refused when the saved default target
+  is not multi-user or graphical. Failed cleanup returns preserve the
+  controller recovery checkpoint.
+- CLI lists 195 tasks in v10 and 191 tasks in v9; Practice and Adaptive
+  category selection also respects the active exam version.
+
+The first published audit revision (5c46491) passed **1620 tests** in an
+independent checkout of the actual published commit, with no failures.

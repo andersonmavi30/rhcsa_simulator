@@ -353,6 +353,8 @@ class ExecutionTarget:
 
             if returncode is None:
                 returncode = 255
+            if returncode in (124, 126, 127, 255):
+                self.validation_error = f"{self.name}: remote script failed (exit {returncode})"
 
             return ExecutionResult(
                 returncode=returncode,
@@ -453,6 +455,7 @@ def target_for_task(task, timeout=120):
                 ),
                 "vm3",
             )
+        raise RuntimeError("VM3 is required for this task but is not registered")
 
     lab_cfg = lab_machine.load_config() or {}
     # An implicitly adopted NFS link is not a distinct practice VM. Legacy

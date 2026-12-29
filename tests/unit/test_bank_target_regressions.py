@@ -59,3 +59,25 @@ def test_system_cron_checks_same_active_line_and_exact_permissions(monkeypatch):
     assert grade(task, {cmd: (0, valid)}).passed
     assert not grade(task, {cmd: (0, "# " + valid)}).passed
     assert not grade(task, {cmd: (0, valid.replace(" root ", " nobody "))}).passed
+
+
+def test_explicit_vm3_never_falls_back_to_other_host():
+    from types import SimpleNamespace
+    from core.execution_target import target_for_task
+    task = SimpleNamespace(execution_role="rescue_vm", requires_nfs_server=False)
+    with patch("core.nfs_server.load_config", return_value={}), patch("core.lab_machine.load_config", return_value={"host": "vm2"}):
+        with pytest.raises(RuntimeError, match="VM3"):
+            target_for_task(task)
+
+
+def test_persistence_transport_error_overrides_false_positive():
+    from types import SimpleNamespace
+    from core.post_reboot_validator import PostRebootValidator
+    target = lab_target("vm2")
+    def validate():
+        target.run_script("true")
+        return SimpleNamespace(passed=True, score=5)
+    task = SimpleNamespace(id="test", points=5, execution_target=target, validate_persistence=validate)
+    with patch("core.lab_machine.run", return_value=(255, "SSH lost")):
+        result = PostRebootValidator().validate(task, SimpleNamespace(passed=True, score=5))
+    assert result.status == "vm_unavailable" and not result.passed

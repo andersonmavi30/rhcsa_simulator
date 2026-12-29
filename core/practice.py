@@ -432,6 +432,10 @@ class PracticeSession:
                     with use_execution_target(target):
                         boot_ok, blockers = engine._check_boot_critical()
                     strict_fstab = target.safe_command(["findmnt", "--verify", "--tab-file", "/etc/fstab"])
+                    default_target = target.safe_command(["systemctl", "get-default"])
+                    if not default_target.success or default_target.stdout.strip() not in ("multi-user.target", "graphical.target"):
+                        boot_ok = False
+                        blockers.append("Default target would not start the SSH management service")
                     if not boot_ok or not strict_fstab.success:
                         print(fmt.error("Reboot refused: " + "; ".join(blockers or ["fstab verification failed"])))
                         persistence_passed = False

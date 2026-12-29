@@ -50,6 +50,10 @@ class RecoveryCleanup:
 
             with use_execution_target(getattr(task, "execution_target", None)):
                 result = task.teardown_environment()
+            if isinstance(result, tuple) and result and result[0] is False:
+                raise RuntimeError(str(result[1]) if len(result) > 1 else "task cleanup failed")
+            if result is False:
+                raise RuntimeError("task cleanup failed")
             actions.append("task environment restored")
             if result not in (None, True):
                 actions.append(str(result))

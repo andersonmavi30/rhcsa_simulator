@@ -86,8 +86,13 @@ class PostRebootValidator:
         try:
             from core.execution_target import use_execution_target
 
-            with use_execution_target(getattr(task, "execution_target", None)):
+            target = getattr(task, "execution_target", None)
+            if getattr(target, "is_remote", False) is True:
+                target.validation_error = None
+            with use_execution_target(target):
                 post_result = task.validate_persistence()
+            if getattr(target, "is_remote", False) is True and getattr(target, "validation_error", None):
+                raise ConnectionError(target.validation_error)
         except Exception as exc:
             err_text = str(exc).lower()
             is_connectivity = isinstance(
