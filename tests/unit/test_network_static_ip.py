@@ -110,3 +110,52 @@ class TestConfigureStaticIPGateway:
 
         gateway_check = next(c for c in result.checks if c.name == "gateway_set")
         assert gateway_check.passed is False
+
+
+@patch("validators.safe_executor.subprocess.run")
+@patch("core.execution_target.subprocess.run")
+@patch("core.lab_machine.run")
+def test_static_ip_remote_lifecycle_never_touches_vm1(
+    mock_lab_run,
+    mock_target_local_run,
+    mock_executor_local_run,
+):
+    from core.execution_target import lab_target
+    from core.validator import ValidationEngine
+    from tasks.networking import PRACTICE_CONNECTION, PRACTICE_INTERFACE
+
+    # generate() must NOT run any command locally or remotely
+    task = ConfigureStaticIPTask().generate(
+        ip="192.168.55.10",
+        prefix="24",
+        gateway="192.168.55.1",
+        dns="1.1.1.1",
+    )
+    assert task.interface == PRACTICE_INTERFACE
+    assert task.connection_name == PRACTICE_CONNECTION
+    mock_lab_run.assert_not_called()
+    mock_target_local_run.assert_not_called()
+    mock_executor_local_run.assert_not_called()
+
+    # resolve_target_resources() must run _ensure_practice_interface on VM2
+    target = lab_target("10.10.30.17", name="vm2")
+    task.set_execution_target(target, vm_id="vm2")
+    mock_lab_run.return_value = (0, "")
+    task.resolve_target_resources()
+    assert mock_lab_run.call_count >= 1
+    assert all(c.kwargs.get("host") == "10.10.30.17" for c in mock_lab_run.call_args_list)
+
+    # validate() must route all 4 validator queries to VM2 via execute_safe
+    mock_lab_run.reset_mock()
+    mock_lab_run.side_effect = [
+        (0, "3: dummy0: <BROADCAST,NOARP,UP,LOWER_UP> state UNKNOWN\n    inet 192.168.55.10/24\n"),
+        (0, "ipv4.gateway:192.168.55.1\nipv4.method:manual\n"),
+        (0, "nameserver 1.1.1.1\n"),
+        (0, "3: dummy0: <BROADCAST,NOARP,UP,LOWER_UP> state UNKNOWN\n"),
+    ]
+    result = ValidationEngine().validate_task(task)
+    assert result.passed is True
+    assert result.score == task.points
+    assert mock_lab_run.call_count == 4
+    mock_target_local_run.assert_not_called()
+    mock_executor_local_run.assert_not_called()

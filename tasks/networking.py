@@ -178,12 +178,15 @@ class ConfigureStaticIPTask(BaseTask):
 
     def generate(self, **params):
         subnet = _random_subnet()
-        self.interface = params.get('interface') or _get_practice_interface()
+        self.interface = params.get('interface') or PRACTICE_INTERFACE
         self.ip_address = params.get('ip', f'192.168.{subnet}.{_random_host()}')
         self.prefix = params.get('prefix', '24')
         self.gateway = params.get('gateway', f'192.168.{subnet}.1')
         self.dns = params.get('dns', random.choice(['8.8.8.8', '1.1.1.1']))
-        self.connection_name = params.get('connection') or _get_connection_name(self.interface) or self.interface
+        self.connection_name = (
+            params.get('connection')
+            or PRACTICE_CONNECTION
+        )
 
         self.description = (
             f"Configure a static IP address on connection '{self.connection_name}':\n"
@@ -204,6 +207,20 @@ class ConfigureStaticIPTask(BaseTask):
             f"nmcli con up {self.connection_name}",
             f"Verify: nmcli -f ipv4 con show {self.connection_name}",
         ]
+        return self
+
+    def resolve_target_resources(self):
+        """Create the isolated practice interface on the active target."""
+        from core.execution_target import use_execution_target
+
+        target = getattr(self, "execution_target", None)
+
+        with use_execution_target(target):
+            _ensure_practice_interface()
+
+        self.interface = PRACTICE_INTERFACE
+        self.connection_name = PRACTICE_CONNECTION
+
         return self
 
     def validate(self):
