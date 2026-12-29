@@ -74,7 +74,7 @@ def test_local_target_still_executes_locally(mock_lab, mock_local):
     mock_lab.assert_not_called()
 
 
-def test_registry_has_26_categories_and_routes_network_storage_to_vm3():
+def test_registry_has_26_categories_and_routes_network_storage_to_vm2():
     from core.execution_target import target_for_task
 
     TaskRegistry.initialize()
@@ -88,9 +88,5 @@ def test_registry_has_26_categories_and_routes_network_storage_to_vm3():
         for cls in nfs_classes:
             task = cls()
             target, vm_id = target_for_task(task)
-            if task.id in ("autofs_basic_001", "autofs_home_001"):
-                assert vm_id == "vm2", f"{task.id} routed to {vm_id} instead of vm2"
-                assert target.host == "10.10.30.17"
-            else:
-                assert vm_id == "vm3", f"{task.id} routed to {vm_id} instead of vm3"
-                assert target.host == "10.10.30.18"
+            assert vm_id == "vm2", f"{task.id} routed to {vm_id} instead of vm2"
+            assert target.host == "10.10.30.17"

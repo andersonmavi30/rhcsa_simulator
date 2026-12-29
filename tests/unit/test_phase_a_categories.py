@@ -124,7 +124,7 @@ def test_every_registered_task_has_valid_persistence_contract_and_role():
 
             target, vm_id = target_for_task(task)
             if getattr(task, "requires_nfs_server", False):
-                assert vm_id == "vm3"
+                assert vm_id == ("vm2" if task.execution_role == "practice_vm" else "vm3")
             else:
                 assert vm_id in ("vm1", "vm2", "vm3")
             assert target is not None

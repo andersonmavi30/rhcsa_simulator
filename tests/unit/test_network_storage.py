@@ -25,10 +25,8 @@ NFS_TASK_CLASSES = (
 class TestRegistryGating:
     def test_all_nfs_tasks_declare_the_flag(self):
         for cls in NFS_TASK_CLASSES:
-            if cls in (ConfigureAutofsTask, AutofsHomeDirectoriesTask):
-                assert cls.requires_nfs_server is False
-            else:
-                assert cls.requires_nfs_server is True
+            assert cls.requires_nfs_server is True
+            assert cls.execution_role == "practice_vm"
 
     def test_nfs_tasks_hidden_without_configured_server(self, monkeypatch):
         monkeypatch.setattr(nfs_server, 'load_config', lambda: None)

@@ -149,6 +149,32 @@ class BaseTask(ABC):
 
     def resolve_target_resources(self):
         """Resolve target-specific resources such as practice disks."""
+        if not self.execution_target.is_remote or not self.disk_slots:
+            return self
+        from core.execution_target import get_free_practice_disk
+        disk = get_free_practice_disk()
+        if not disk:
+            raise RuntimeError("No authorized blank practice disk on VM2; configure the remote disk pool")
+        if self.category == "partitioning":
+            from utils.helpers import partition_device
+            old = self.params["device"]
+            number = self.params.get("part_num", 1)
+            old_part = partition_device(old, number)
+            new_part = partition_device(disk, number)
+            self.params["device"] = disk
+            replace = lambda value: value.replace(old_part, new_part).replace(old, disk)
+        elif hasattr(self, "pv_devices"):
+            old = self.pv_devices[0]
+            self.pv_devices = [disk]
+            replace = lambda value: value.replace(old, disk)
+        elif hasattr(self, "device"):
+            old = self.device
+            self.device = disk
+            replace = lambda value: value.replace(old, disk) if old else value
+        else:
+            raise RuntimeError("Task has no supported remote disk binding")
+        self.description = replace(self.description)
+        self.hints = [replace(hint) for hint in self.hints]
         return self
 
     def generate(self, **params):

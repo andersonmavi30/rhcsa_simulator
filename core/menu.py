@@ -239,6 +239,7 @@ For RHCSA exam info: https://www.redhat.com/rhcsa
         print("  5. Populate Practice Environment (DNF history)")
         print(f"  6. Configure NFS server for NFS tasks ({nfs_status})")
         print(f"  7. Link second lab machine — boot rescue & remote tasks ({lab_status})")
+        print("  8. Authorize disposable practice disks on VM2")
         print("  0. Return to Menu")
         print()
 
@@ -258,6 +259,45 @@ For RHCSA exam info: https://www.redhat.com/rhcsa
             self.configure_nfs_server()
         elif choice == '7':
             self.link_lab_machine()
+        elif choice == '8':
+            self.setup_remote_practice_disks()
+
+    def setup_remote_practice_disks(self):
+        from core import lab_machine
+        from core.execution_target import lab_target, list_remote_blank_disks, save_remote_disk_pool
+        config = lab_machine.load_config() or {}
+        if not config.get("host") or config.get("adopted_from"):
+            print(fmt.warning("Register VM2 explicitly using Setup → 7 first."))
+            return
+        target = lab_target(config["host"], config.get("user", "root"))
+        choices = list_remote_blank_disks(target)
+        if not choices:
+            print(fmt.warning("No verified blank disks with stable IDs on VM2. Add disposable virtual disks (at least 500 MiB)."))
+            return
+        print(f"VM2: {target.host}. Select ONLY virtual disks dedicated to practice.")
+        print("Authorized disks may be formatted and wiped by storage tasks.")
+        for i, (stable, device) in enumerate(choices, 1):
+            print(f"  {i}. {device} ({stable})")
+        raw = input("Select disk numbers separated by commas (Enter cancels): ").strip()
+        if not raw:
+            return
+        try:
+            indexes = list(dict.fromkeys(int(v.strip()) for v in raw.split(",")))
+            if not all(1 <= i <= len(choices) for i in indexes):
+                raise ValueError
+        except ValueError:
+            print(fmt.error("Invalid selection. No authorization saved."))
+            return
+        selected = [choices[i - 1] for i in indexes]
+        print("Selected: " + ", ".join(device for _, device in selected))
+        if input("Type AUTHORIZE to dedicate these disks to lab storage tasks: ").strip() != "AUTHORIZE":
+            print("Cancelled.")
+            return
+        if save_remote_disk_pool(target, selected):
+            print(fmt.success("VM2 practice disk pool saved. No disk was changed."))
+        else:
+            print(fmt.error("Could not verify or save the remote disk pool. No disk was changed."))
+        input("Press Enter to return...")
 
     def reset_machine(self):
         """THE single reset. Restores any active faults/preconditions, removes

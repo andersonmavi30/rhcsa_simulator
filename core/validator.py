@@ -100,6 +100,9 @@ class ValidationEngine:
         try:
             from core.execution_target import use_execution_target
 
+            if isinstance(getattr(task, "_resource_error", None), str) and task._resource_error:
+                return ValidationResult(task.id, False, 0, task.points,
+                                        error_message=task._resource_error)
             self.logger.info(f"Validating task: {task.id}")
             with use_execution_target(getattr(task, "execution_target", None)):
                 result = task.validate()
@@ -124,6 +127,9 @@ class ValidationEngine:
         try:
             from core.execution_target import use_execution_target
 
+            if isinstance(getattr(task, "_resource_error", None), str) and task._resource_error:
+                return ValidationResult(task.id, False, 0, task.points,
+                                        error_message=task._resource_error)
             self.logger.info(f"Validating persistence for task: {task.id}")
             with use_execution_target(getattr(task, "execution_target", None)):
                 result = task.validate_persistence()

@@ -14,7 +14,10 @@ pytestmark = pytest.mark.e2e
 @pytest.fixture(autouse=True)
 def mock_subprocess():
     mock_result = MagicMock(returncode=0, stdout="", stderr="")
-    with patch("subprocess.run", return_value=mock_result):
+    # Unit/E2E emulation must not create loop images or touch system files.
+    with patch("subprocess.run", return_value=mock_result), \
+         patch("utils.helpers.ensure_loop_devices", return_value=["/dev/loop101", "/dev/loop102", "/dev/loop103"]), \
+         patch("core.task_env.session_reset", return_value=[]):
         yield
 
 

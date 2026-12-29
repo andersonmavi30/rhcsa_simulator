@@ -608,6 +608,8 @@ def test_configure_autofs_validates_remotely_via_execute_safe(
         (0, "enabled"),                                           # is-enabled autofs
         (0, "/- /etc/auto.data\n"),                               # cat /etc/auto.master
         (0, "/mnt/autodata -rw 10.10.30.18:/exports/rhcsa/data"), # cat /etc/auto.data
+        (0, "MANIFEST.txt"),
+        (0, "10.10.30.18:/exports/rhcsa/data nfs4 rw,relatime"),
     ]
     direct_res = ValidationEngine().validate_task(direct_task)
     by_name = {c.name: c for c in direct_res.checks}
@@ -666,6 +668,8 @@ def test_autofs_home_validates_remotely_via_execute_safe(
         (0, "enabled"),
         (0, "/home/guests /etc/auto.home\n"),
         (0, "* -rw,sync 10.10.30.18:/exports/rhcsa/guests/&\n"),
+        (0, "README.txt"),
+        (0, "10.10.30.18:/exports/rhcsa/guests/user1 nfs4 rw,relatime"),
     ]
     res = ValidationEngine().validate_task(task)
     by_name = {c.name: c for c in res.checks}
@@ -691,6 +695,24 @@ def test_autofs_home_validates_remotely_via_execute_safe(
 
     mock_target_local_run.assert_not_called()
     mock_executor_local_run.assert_not_called()
+
+
+def _disk_probe(script, disk_names, *, authorized=None, partitioned=()):
+    import json, shlex
+    args = shlex.split(script)
+    names = disk_names if authorized is None else authorized
+    if args[:2] == ["cat", "/var/lib/rhcsa-simulator/practice_devices.conf"]:
+        return 0, json.dumps({"mode": "real", "devices": ["/dev/disk/by-id/lab-" + d for d in names]})
+    if args[0] == "readlink":
+        return 0, "/dev/" + args[-1].split("lab-")[-1]
+    if args[0] == "lsblk" and "--json" in args:
+        device = args[-1]
+        return 0, json.dumps({"blockdevices": [{"name": device, "type": "disk",
+            "size": 1024**3, "mountpoint": None, "fstype": None, "pttype": None,
+            "ro": False, "children": [{"name": device + "1"}] if device[5:] in partitioned else []}]})
+    if args[0] == "wipefs" and "--no-act" in args:
+        return 0, ""
+    return None
 
 
 @patch("validators.safe_executor.subprocess.run")
@@ -719,13 +741,7 @@ def test_extend_filesystem_inject_and_validate_route_remotely(
     # resolve_target_resources + inject_fault must probe remote disks, skip
     # /dev/sda (has partitions), pick unused /dev/sdb, and call mkdir -p remotely
     def _fake_inject_run(script, host=None, user=None, timeout=120):
-        if "'lsblk' '-dnpo'" in script:
-            return 0, "/dev/sda disk\n/dev/sdb disk\n"
-        if "'lsblk' '-nr' '-o' 'NAME' '/dev/sda'" in script:
-            return 0, "sda\nsda1\nsda2\n"
-        if "'lsblk' '-nr' '-o' 'NAME' '/dev/sdb'" in script:
-            return 0, "sdb\n"
-        return 0, ""
+        return _disk_probe(script, ["sda", "sdb"], partitioned=["sda"]) or (0, "")
 
     mock_lab_run.side_effect = _fake_inject_run
     with patch("tasks.troubleshooting.save_fault_state"), \
@@ -775,15 +791,7 @@ def test_get_free_practice_disk_works_for_nvme_and_skips_os_disk(
     from core.execution_target import get_free_practice_disks, use_execution_target
 
     def _fake_run(script, host=None, user=None, timeout=120):
-        if "'lsblk' '-dnpo'" in script:
-            return 0, "/dev/nvme0n1 disk\n/dev/nvme0n2 disk\n/dev/vdb disk\n"
-        if "'/dev/nvme0n1'" in script:
-            return 0, "nvme0n1\nnvme0n1p1\nnvme0n1p2\n"
-        if "'/dev/nvme0n2'" in script:
-            return 0, "nvme0n2\n"
-        if "'/dev/vdb'" in script:
-            return 0, "vdb\n"
-        return 0, ""
+        return _disk_probe(script, ["nvme0n1", "nvme0n2", "vdb"], partitioned=["nvme0n1"]) or (0, "")
 
     mock_lab_run.side_effect = _fake_run
     target = lab_target("10.10.30.17", name="vm2")
@@ -801,15 +809,7 @@ def test_lvm_and_swap_resolve_target_resources_on_remote_vm(mock_lab_run):
     from tasks.swap import CreateSwapPartitionTask
 
     def _fake_run(script, host=None, user=None, timeout=120):
-        if "'lsblk' '-dnpo'" in script:
-            return 0, "/dev/sda disk\n/dev/nvme0n2 disk\n/dev/nvme0n3 disk\n"
-        if "'/dev/sda'" in script:
-            return 0, "sda\nsda1\n"
-        if "'/dev/nvme0n2'" in script:
-            return 0, "nvme0n2\n"
-        if "'/dev/nvme0n3'" in script:
-            return 0, "nvme0n3\n"
-        return 0, ""
+        return _disk_probe(script, ["sda", "nvme0n2", "nvme0n3"], partitioned=["sda"]) or (0, "")
 
     mock_lab_run.side_effect = _fake_run
     target = lab_target("10.10.30.17", name="vm2")

@@ -218,7 +218,9 @@ def run_quick_practice(category=None, gui_port=None, gui_bind="0.0.0.0"):
         for i, task in enumerate(tasks, 1):
             # Break something to fix / establish the precondition BEFORE the
             # candidate works on it.
-            task_env.setup_task(task)
+            state = task_env.setup_task(task)
+            if isinstance(state, dict) and state.get("unavailable"):
+                continue
 
             context.start_task(
                 task_id=task.id,

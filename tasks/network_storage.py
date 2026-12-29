@@ -8,7 +8,7 @@ from tasks.base import BaseTask
 from tasks.registry import TaskRegistry
 from core.validator import ValidationCheck, ValidationResult
 from validators.safe_executor import execute_safe
-from validators.file_validators import validate_file_exists, validate_file_contains
+from validators.system_validators import fstab_entries
 
 
 logger = logging.getLogger(__name__)
@@ -25,12 +25,20 @@ def _nfs_config():
 
 def _nfs_source(mount_point):
     """(source, fstype) for an exact mountpoint via findmnt, else (None, None)."""
-    res = execute_safe(['findmnt', '-n', '-o', 'SOURCE,FSTYPE', mount_point])
+    res = execute_safe(['findmnt', '-rn', '-M', mount_point, '-o', 'SOURCE,FSTYPE,OPTIONS'])
     if res.success and res.stdout.strip():
         parts = res.stdout.split()
-        if len(parts) >= 2:
-            return parts[0], parts[1]
-    return None, None
+        if len(parts) == 3:
+            return parts[0], parts[1], parts[2].split(',')
+    return None, None, []
+
+
+def _autofs_live(path, expected):
+    access = execute_safe(["ls", "-a", "--", path], timeout=20)
+    if not access.success:
+        return False
+    source, fstype, _options = _nfs_source(path)
+    return source == expected and fstype in ("nfs", "nfs4")
 
 
 @TaskRegistry.register("network_storage")
@@ -38,6 +46,7 @@ class MountNFSShareTask(BaseTask):
     """Mount an NFS share manually."""
 
     requires_nfs_server = True
+    execution_role = "practice_vm"
 
     def __init__(self):
         super().__init__(
@@ -93,10 +102,9 @@ class MountNFSShareTask(BaseTask):
         checks = []
         total_points = 0
 
-        import os
 
         # Check 1: Mount point exists (3 points)
-        if os.path.isdir(self.mount_point):
+        if execute_safe(['test', '-d', self.mount_point]).success:
             checks.append(ValidationCheck(
                 name="mount_point_exists",
                 passed=True,
@@ -117,11 +125,11 @@ class MountNFSShareTask(BaseTask):
         # Check 2: NFS is mounted (7 points). With a real configured server we
         # verify the mount actually originates from server:export; otherwise we
         # fall back to a looser "an NFS filesystem is mounted here" check.
-        source, fstype = _nfs_source(self.mount_point)
+        source, fstype, options = _nfs_source(self.mount_point)
         is_nfs = bool(fstype) and fstype.startswith('nfs')
         expected = f"{self.nfs_server}:{self.nfs_export}"
 
-        if is_nfs and source and source.endswith(f":{self.nfs_export}"):
+        if is_nfs and source and source == expected and "rw" in options:
             checks.append(ValidationCheck(
                 name="nfs_mounted",
                 passed=True,
@@ -149,7 +157,7 @@ class MountNFSShareTask(BaseTask):
                         f"(expected {expected})"
             ))
 
-        passed = total_points >= (self.points * 0.7)
+        passed = all(check.passed for check in checks)
         return ValidationResult(self.id, passed, total_points, self.points, checks)
 
 
@@ -158,6 +166,7 @@ class PersistentNFSMountTask(BaseTask):
     """Configure persistent NFS mount in fstab."""
 
     requires_nfs_server = True
+    execution_role = "practice_vm"
 
     def __init__(self):
         super().__init__(
@@ -219,10 +228,9 @@ class PersistentNFSMountTask(BaseTask):
         checks = []
         total_points = 0
 
-        import os
 
         # Check 1: Mount point exists (2 points)
-        if os.path.isdir(self.mount_point):
+        if execute_safe(['test', '-d', self.mount_point]).success:
             checks.append(ValidationCheck(
                 name="mount_point_exists",
                 passed=True,
@@ -240,21 +248,12 @@ class PersistentNFSMountTask(BaseTask):
             ))
 
         # Check 2: fstab entry exists (6 points)
-        fstab_has_entry = False
-        has_netdev = False
-
-        if validate_file_contains('/etc/fstab', self.mount_point):
-            try:
-                with open('/etc/fstab', 'r') as f:
-                    for line in f:
-                        if self.mount_point in line and not line.strip().startswith('#'):
-                            fstab_has_entry = True
-                            if '_netdev' in line:
-                                has_netdev = True
-                            break
-            except Exception:
-                pass
-
+        expected = f"{self.nfs_server}:{self.nfs_export}"
+        entries = fstab_entries(self.mount_point)
+        fstab_has_entry = (len(entries) == 1 and entries[0][0] == expected
+                           and entries[0][2] in ("nfs", "nfs4"))
+        has_netdev = (fstab_has_entry and "_netdev" in entries[0][3].split(",")
+                      and "noauto" not in entries[0][3].split(","))
         if fstab_has_entry:
             if has_netdev:
                 checks.append(ValidationCheck(
@@ -267,7 +266,7 @@ class PersistentNFSMountTask(BaseTask):
             else:
                 checks.append(ValidationCheck(
                     name="fstab_entry",
-                    passed=True,
+                    passed=False,
                     points=4,
                     message="fstab entry exists but missing _netdev option"
                 ))
@@ -283,8 +282,8 @@ class PersistentNFSMountTask(BaseTask):
 
         # Check 3: Actually mounted (4 points) — verify it's really NFS from the
         # expected export when we can, else accept any mount at the point.
-        source, fstype = _nfs_source(self.mount_point)
-        if source and fstype and fstype.startswith('nfs') and source.endswith(f":{self.nfs_export}"):
+        source, fstype, options = _nfs_source(self.mount_point)
+        if source and fstype and fstype.startswith('nfs') and source == expected:
             checks.append(ValidationCheck(
                 name="is_mounted",
                 passed=True,
@@ -295,7 +294,7 @@ class PersistentNFSMountTask(BaseTask):
         elif source:
             checks.append(ValidationCheck(
                 name="is_mounted",
-                passed=True,
+                passed=False,
                 points=2,
                 max_points=4,
                 message=f"Mounted ({source}) but not the expected "
@@ -311,7 +310,7 @@ class PersistentNFSMountTask(BaseTask):
                 message="Not currently mounted (try: mount -a)"
             ))
 
-        passed = total_points >= (self.points * 0.7)
+        passed = all(check.passed for check in checks)
         return ValidationResult(self.id, passed, total_points, self.points, checks)
 
 
@@ -319,7 +318,8 @@ class PersistentNFSMountTask(BaseTask):
 class ConfigureAutofsTask(BaseTask):
     """Configure autofs for automatic mounting."""
 
-    requires_nfs_server = False
+    requires_nfs_server = True
+    execution_role = "practice_vm"
 
     def __init__(self):
         super().__init__(
@@ -456,7 +456,7 @@ class ConfigureAutofsTask(BaseTask):
 
         # Check 2: autofs enabled (2 points)
         result = execute_safe(['systemctl', 'is-enabled', 'autofs'])
-        if result.success and 'enabled' in result.stdout:
+        if result.success and result.stdout.strip() == 'enabled':
             checks.append(ValidationCheck(
                 name="autofs_enabled",
                 passed=True,
@@ -502,27 +502,27 @@ class ConfigureAutofsTask(BaseTask):
             ]
 
         has_direct_decl = any(
-            line.split()[0] == "/-"
+            line.split()[:2] == ["/-", map_file]
             for line in master_lines
             if line.split()
         )
 
         has_indirect_decl = any(
-            line.split()[0] == self.autofs_mount
+            line.split()[:2] == [self.autofs_mount, map_file]
             for line in master_lines
             if line.split()
         )
 
         abs_key_in_map = any(
             line.split()[0] == self.autofs_mount
+            and line.split("#", 1)[0].split()[-1] == f"{self.nfs_server}:{self.nfs_export}"
             for line in map_lines
             if line.split()
         )
 
         wildcard_key_in_map = any(
             line.split()[0] == "*"
-            and self.nfs_server in line
-            and self.nfs_export in line
+            and line.split("#", 1)[0].split()[-1] == f"{self.nfs_server}:{self.nfs_export}/&"
             for line in map_lines
             if line.split()
         )
@@ -586,7 +586,17 @@ class ConfigureAutofsTask(BaseTask):
                 message=f"Map file {map_file} was not found",
             ))
 
-        passed = total_points >= (self.points * 0.7)
+        passed = all(check.passed for check in checks)
+        if passed:
+            suffix = "/docs" if self.map_type == "indirect" else ""
+            live = _autofs_live(self.autofs_mount + suffix,
+                                f"{self.nfs_server}:{self.nfs_export}{suffix}")
+            if not live:
+                total_points -= 3
+                checks[-1].points -= 3
+                checks[-1].passed = False
+                checks[-1].message += "; on-demand NFS mount failed"
+            passed = live
         return ValidationResult(self.id, passed, total_points, self.points, checks)
 
 
@@ -594,7 +604,8 @@ class ConfigureAutofsTask(BaseTask):
 class AutofsHomeDirectoriesTask(BaseTask):
     """Configure autofs for NFS home directories."""
 
-    requires_nfs_server = False
+    requires_nfs_server = True
+    execution_role = "practice_vm"
 
     def __init__(self):
         super().__init__(
@@ -663,7 +674,7 @@ class AutofsHomeDirectoriesTask(BaseTask):
         result_enabled = execute_safe(['systemctl', 'is-enabled', 'autofs'])
 
         if (result_active.success and result_active.stdout.strip() == 'active' and
-            result_enabled.success and 'enabled' in result_enabled.stdout):
+            result_enabled.success and result_enabled.stdout.strip() == 'enabled'):
             checks.append(ValidationCheck(
                 name="autofs_service",
                 passed=True,
@@ -674,7 +685,7 @@ class AutofsHomeDirectoriesTask(BaseTask):
         elif result_active.success and result_active.stdout.strip() == 'active':
             checks.append(ValidationCheck(
                 name="autofs_service",
-                passed=True,
+                passed=False,
                 points=2,
                 message="autofs running but not enabled"
             ))
@@ -731,9 +742,7 @@ class AutofsHomeDirectoriesTask(BaseTask):
 
         wildcard_found = any(
             line.split()[0] == "*"
-            and "&" in line
-            and self.nfs_server in line
-            and self.home_export in line
+            and line.split("#", 1)[0].split()[-1] == f"{self.nfs_server}:{self.home_export}/&"
             for line in map_content.splitlines()
             if line.strip() and not line.strip().startswith("#")
         )
@@ -755,5 +764,13 @@ class AutofsHomeDirectoriesTask(BaseTask):
                 message="No wildcard (*) map for home directories",
             ))
 
-        passed = total_points >= (self.points * 0.7)
+        passed = all(check.passed for check in checks)
+        if passed:
+            live = _autofs_live("/home/guests/user1", f"{self.nfs_server}:{self.home_export}/user1")
+            if not live:
+                total_points -= 3
+                checks[-1].points -= 3
+                checks[-1].passed = False
+                checks[-1].message += "; on-demand home mount failed"
+            passed = live
         return ValidationResult(self.id, passed, total_points, self.points, checks)

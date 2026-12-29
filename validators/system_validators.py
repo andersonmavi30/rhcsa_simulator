@@ -200,26 +200,38 @@ def get_mounted_devices():
     return mounts
 
 
-def validate_persistent_mount(device, mount_point, fstype=None):
-    """
-    Validate that mount is configured in /etc/fstab.
+def fstab_entries(mount_point):
+    """Exact active fstab entries, read on the active ExecutionTarget."""
+    result = execute_safe(["cat", "/etc/fstab"])
+    if not result.success:
+        return []
+    entries = []
+    for line in result.stdout.splitlines():
+        fields = line.split("#", 1)[0].split()
+        if len(fields) >= 4 and fields[1] == mount_point:
+            entries.append(fields)
+    return entries
 
-    Args:
-        device (str): Device path or UUID
-        mount_point (str): Mount point
-        fstype (str): Filesystem type (optional)
 
-    Returns:
-        bool: True if entry exists in fstab
-    """
-    result = execute_safe(['grep', device, '/etc/fstab'])
-    if result.success:
-        # Check if mount point is also in the line
-        if mount_point in result.stdout:
-            if fstype:
-                return fstype in result.stdout
-            return True
-    return False
+def validate_persistent_mount(device, mount_point, fstype=None, options=None):
+    entries = fstab_entries(mount_point)
+    if len(entries) != 1:
+        return False
+    source, _, actual_fs, actual_options = entries[0][:4]
+    expected = device if device.startswith(("/dev/", "UUID=", "LABEL=")) else f"UUID={device}"
+    return (source == expected and (not fstype or actual_fs == fstype)
+            and "noauto" not in actual_options.split(",")
+            and (not options or set(options.split(",")) - {"defaults"} <= set(actual_options.split(","))))
+
+
+def mounted_device_matches(device, mount_point, fstype=None):
+    """Compare device UUID rather than substring or local path aliases."""
+    uuid = get_block_device_uuid(device)
+    if not uuid:
+        return False
+    result = execute_safe(["findmnt", "-rn", "-M", mount_point, "-o", "UUID,FSTYPE"])
+    fields = result.stdout.split() if result.success else []
+    return len(fields) == 2 and fields[0] == uuid and (not fstype or fields[1] == fstype)
 
 
 # Swap Validators

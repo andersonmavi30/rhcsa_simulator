@@ -90,7 +90,7 @@ class CreateSwapPartitionTask(BaseTask):
 
         # Check 1: Swap is active on the partition (4 pts)
         result = execute_safe(['swapon', '--show'])
-        swap_active = result.success and self.device in result.stdout
+        swap_active = result.success and any(row.split()[:1] == [self.device] for row in result.stdout.splitlines())
         if swap_active:
             checks.append(ValidationCheck("swap_active", True, 4, f"Swap active on {self.device}"))
             total_points += 4
@@ -118,12 +118,12 @@ class CreateSwapPartitionTask(BaseTask):
                     continue
                 parts = line.split()
                 if len(parts) >= 3 and parts[2] == 'swap':
-                    if self.device in line:
+                    if parts[0] == self.device:
                         fstab_ok = True
                     elif 'UUID=' in parts[0]:
                         uuid_val = parts[0].split('=')[1]
                         blkid = execute_safe(['blkid', '-U', uuid_val])
-                        if blkid.success and self.device in blkid.stdout:
+                        if blkid.success and self.device == blkid.stdout.strip():
                             fstab_ok = True
 
         if fstab_ok:
@@ -133,7 +133,7 @@ class CreateSwapPartitionTask(BaseTask):
             checks.append(ValidationCheck("fstab_entry", False, 0,
                 f"No fstab entry for swap on {self.device} — add UUID or device path with type 'swap'", max_points=4))
 
-        passed = total_points >= (self.points * 0.7)
+        passed = all(check.passed for check in checks)
         return ValidationResult(self.id, passed, total_points, self.points, checks)
 
 

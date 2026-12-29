@@ -97,10 +97,38 @@ def restore_any_active_fault():
     if not faults:
         return False, "No active fault"
     msgs = []
+    from core.remote_storage import SUFFIX, cleanup_record
+    storage = {key: info for key, info in faults.items() if key.endswith(SUFFIX)}
+    paired = {info.get("task_id") for info in storage.values()}
+    clean = True
+    for key, info in storage.items():
+        ok, msg = cleanup_record(info)
+        msgs.append(msg)
+        if ok:
+            clear_fault_state(key)
+            clear_fault_state(info["task_id"])
+        else:
+            clean = False
+    from core.remote_network_storage import SUFFIX as NETWORK_SUFFIX, cleanup_record as cleanup_network
     for task_id, info in list(faults.items()):
+        if task_id in storage or task_id in paired:
+            continue
+        if task_id.endswith(NETWORK_SUFFIX):
+            ok, msg = cleanup_network(info)
+            msgs.append(msg)
+            if ok:
+                clear_fault_state(task_id)
+            else:
+                clean = False
+            continue
+        from core import lab_machine
+        if lab_machine.get_host() and (task_id.startswith("lvm_") or task_id == "fs_extend_001"):
+            msgs.append(f"Legacy storage record {task_id} has no verified VM identity; manual cleanup needed")
+            clean = False
+            continue
         _dispatch_restore(task_id, info, msgs)
-    clear_fault_state()
-    return True, '\n'.join(msgs)
+        clear_fault_state(task_id)
+    return clean, '\n'.join(msgs)
 
 
 def _restore_remote(info, msgs):

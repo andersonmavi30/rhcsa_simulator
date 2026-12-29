@@ -113,9 +113,13 @@ class PracticeSession:
                         if needs_setup
                         else ""
                     )
+                    from core import lab_machine
+                    preview = task.description.splitlines()[0][:55]
+                    if getattr(task, "disk_slots", 0) and lab_machine.get_host():
+                        preview = f"{task.category}: VM2 disk assigned at runtime"
                     print(
                         f"  {i:2d}. "
-                        f"{fmt.bold(task.description.splitlines()[0][:55])}"
+                        f"{fmt.bold(preview)}"
                         f"  ({task.points}pts){setup_tag}"
                     )
 
@@ -314,7 +318,9 @@ class PracticeSession:
         # Change the system for this task before the candidate works on it.
         fmt.clear_screen()
         print(fmt.bold("Preparing task environment..."))
-        task_env.setup_task(task)
+        state = task_env.setup_task(task)
+        if isinstance(state, dict) and state.get("unavailable"):
+            raise StopIteration
 
         self._start_context_task(task)
 

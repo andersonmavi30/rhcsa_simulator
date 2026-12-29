@@ -120,10 +120,14 @@ class ExamSession:
 
         # Whole-disk tasks are capped by available devices.
         try:
-            disk_budget = (
-                helpers.loop_device_capacity()
-                + len(helpers.get_spare_real_disks())
-            )
+            from core import lab_machine
+            from core.execution_target import lab_target, use_execution_target, get_free_practice_disks
+            cfg = lab_machine.load_config() or {}
+            if cfg.get("host") and not cfg.get("adopted_from"):
+                with use_execution_target(lab_target(cfg["host"], cfg.get("user", "root"))):
+                    disk_budget = len(get_free_practice_disks(count=None))
+            else:
+                disk_budget = helpers.loop_device_capacity() + len(helpers.get_spare_real_disks())
         except Exception:
             disk_budget = None
 
@@ -146,8 +150,11 @@ class ExamSession:
             )
         )
 
-        # Give each whole-disk task a distinct device.
-        self._provision_devices()
+        # Give each local whole-disk task a distinct device. Remote disks
+        # are allocated after the target has been assigned.
+        from core import lab_machine
+        if not lab_machine.get_host():
+            self._provision_devices()
 
         # Offer to install required packages.
         from core import preflight
@@ -159,9 +166,17 @@ class ExamSession:
 
         # Assign execution targets (VM1 controller, VM2 practice, VM3 NFS/rescue).
         self._assign_execution_targets()
+        if not self.tasks:
+            print(fmt.error("No tasks could be prepared safely. Check the lab configuration."))
+            return None
 
         # Inject faults and establish negative preconditions.
         self._inject_exam_faults()
+        self.tasks = [t for t in self.tasks
+                      if not isinstance(getattr(t, "_resource_error", None), str)]
+        if not self.tasks:
+            print(fmt.error("No tasks could be prepared safely."))
+            return None
         self._setup_task_environments()
 
         # Sanity-check task setup.
@@ -323,13 +338,27 @@ class ExamSession:
             logger.warning("Could not load target_for_task: %s", exc)
             return
 
+        reserved = {}
         for task in self.tasks:
             try:
                 target, vm_id = target_for_task(task)
+                if target.is_remote:
+                    target.reserved_disks = reserved.setdefault((target.host, target.user), set())
                 task.set_execution_target(target, vm_id=vm_id)
                 if hasattr(task, "resolve_target_resources"):
                     with use_execution_target(target):
                         task.resolve_target_resources()
+                    if target.is_remote:
+                        if target.disk_identities:
+                            from core.remote_storage import record_allocation, prepare_task
+                            record_allocation(task)
+                            with use_execution_target(target):
+                                prepare_task(task)
+                        target.reserved_disks.update(target.disk_identities)
+                if target.is_remote:
+                    from core.remote_network_storage import record_task
+                    record_task(task)
+                task._resource_bound = True
                 logger.info(
                     "execution target assigned: %s -> %s",
                     getattr(task, "id", "?"),
@@ -341,6 +370,12 @@ class ExamSession:
                     getattr(task, "id", "?"),
                     exc,
                 )
+                task._resource_error = str(exc)
+                task.description = f"Task unavailable: {exc}. Do not perform disk operations."
+                task.hints = []
+        # Unavailable tasks must not be offered or graded.
+        self.tasks = [t for t in self.tasks
+                      if not isinstance(getattr(t, "_resource_error", None), str)]
 
     def _inject_exam_faults(self):
         """Inject faults for tasks that need them."""
@@ -373,6 +408,8 @@ class ExamSession:
                         msg,
                     )
                 else:
+                    if getattr(task, "disk_slots", 0):
+                        task._resource_error = msg
                     skipped += 1
                     logger.warning(
                         "fault skipped (descriptive only): %s: %s",
@@ -381,6 +418,8 @@ class ExamSession:
                     )
 
             except Exception as e:
+                if getattr(task, "disk_slots", 0):
+                    task._resource_error = str(e)
                 skipped += 1
                 logger.warning(
                     "fault setup error: %s: %s",

@@ -7,7 +7,8 @@ import string
 from tasks.base import BaseTask
 from tasks.registry import TaskRegistry
 from core.validator import ValidationCheck, ValidationResult
-from validators.system_validators import validate_lv_exists, get_lv_size_mb
+from validators.system_validators import (validate_lv_exists, get_lv_size_mb,
+    get_block_device_uuid, mounted_device_matches, validate_persistent_mount)
 from validators.safe_executor import execute_safe
 from utils.helpers import get_practice_device, get_all_practice_devices, get_practice_lv, get_practice_vg
 
@@ -26,6 +27,9 @@ def _scratch_setup(task, device, vg, lv=None, lv_mb=150, fstype=None, pe_mib=Non
     from tasks.troubleshooting import save_fault_state
     if not device:
         return False, "No practice device available — run 'Setup → 1' first"
+    from core.execution_target import verify_allocated_disk
+    if not verify_allocated_disk(device, blank=True):
+        return False, "Practice disk identity or blank-state verification failed"
     r = _target_run(['pvcreate', '-ff', '-y', device], capture_output=True, text=True)
     if r.returncode != 0:
         return False, f"pvcreate {device} failed: {r.stderr.strip()}"
@@ -310,8 +314,8 @@ class CreateVGTask(BaseTask):
         from validators.safe_executor import execute_safe
 
         # Check: VG exists
-        result = execute_safe(['vgs', '--noheadings', self.vg_name])
-        if result.success and result.stdout.strip():
+        results = [execute_safe(['pvs', '--noheadings', '-o', 'vg_name', device]) for device in self.pv_devices]
+        if results and all(r.success and r.stdout.strip() == self.vg_name for r in results):
             checks.append(ValidationCheck("vg_exists", True, 8, f"Volume group '{self.vg_name}' created"))
             total_points += 8
         else:
@@ -620,15 +624,16 @@ class LVMFullWorkflowTask(BaseTask):
             checks.append(ValidationCheck("pv_created", False, 0, "PV not created", max_points=3))
 
         # Check 2: VG exists (4 points)
-        result = execute_safe(['vgs', '--noheadings', self.vg_name])
-        if result.success and result.stdout.strip():
+        result = execute_safe(['pvs', '--noheadings', '-o', 'vg_name', self.device])
+        if result.success and result.stdout.strip() == self.vg_name:
             checks.append(ValidationCheck("vg_created", True, 4, f"Volume group '{self.vg_name}' created"))
             total_points += 4
         else:
             checks.append(ValidationCheck("vg_created", False, 0, "VG not created", max_points=4))
 
         # Check 3: LV exists with correct size (4 points)
-        if validate_lv_exists(self.vg_name, self.lv_name):
+        actual_size = get_lv_size_mb(self.vg_name, self.lv_name)
+        if actual_size is not None and abs(actual_size - self.lv_size_mb) <= max(4, self.lv_size_mb * 0.05):
             checks.append(ValidationCheck("lv_created", True, 4, "Logical volume created"))
             total_points += 4
         else:
@@ -644,8 +649,7 @@ class LVMFullWorkflowTask(BaseTask):
             checks.append(ValidationCheck("fs_formatted", False, 0, f"Filesystem not formatted or wrong type", max_points=3))
 
         # Check 5: Mounted (3 points)
-        mounts = get_mounted_devices()
-        mounted = any(m['mount_point'] == self.mount_point for m in mounts)
+        mounted = mounted_device_matches(lv_path, self.mount_point, self.fstype)
         if mounted:
             checks.append(ValidationCheck("lv_mounted", True, 3, f"Mounted at {self.mount_point}"))
             total_points += 3
@@ -655,25 +659,15 @@ class LVMFullWorkflowTask(BaseTask):
         # Check 6: Persistent mount (3 points) — require a real source field, not
         # just the mount point appearing somewhere (a broken "UUID= <mp>" line
         # must NOT pass).
-        fstab_ok = False
-        try:
-            with open('/etc/fstab') as f:
-                for line in f:
-                    s = line.split('#', 1)[0].split()
-                    if len(s) >= 2 and s[1] == self.mount_point:
-                        source = s[0]
-                        if source and source not in ('UUID=', 'LABEL='):
-                            fstab_ok = True
-                            break
-        except OSError:
-            pass
+        uuid = get_block_device_uuid(lv_path)
+        fstab_ok = bool(uuid and validate_persistent_mount(uuid, self.mount_point, self.fstype))
         if fstab_ok:
             checks.append(ValidationCheck("persistent_mount", True, 3, "Valid entry in /etc/fstab"))
             total_points += 3
         else:
             checks.append(ValidationCheck("persistent_mount", False, 0, "No valid fstab entry", max_points=3))
 
-        passed = total_points >= (self.points * 0.7)
+        passed = all(check.passed for check in checks)
         return ValidationResult(self.id, passed, total_points, self.points, checks)
 
 
@@ -794,8 +788,7 @@ class LVMExtentWorkflowTask(BaseTask):
                           "Filesystem not formatted or wrong type", max_points=3))
 
         # Check 5: Mounted (2 points)
-        mounts = get_mounted_devices()
-        if any(m['mount_point'] == self.mount_point for m in mounts):
+        if mounted_device_matches(lv_path, self.mount_point, self.fstype):
             checks.append(ValidationCheck("lv_mounted", True, 2,
                           f"Mounted at {self.mount_point}"))
             total_points += 2
@@ -804,18 +797,8 @@ class LVMExtentWorkflowTask(BaseTask):
                           "Not mounted", max_points=2))
 
         # Check 6: Persistent mount with a real source field (3 points)
-        fstab_ok = False
-        try:
-            with open('/etc/fstab') as f:
-                for line in f:
-                    s = line.split('#', 1)[0].split()
-                    if len(s) >= 2 and s[1] == self.mount_point:
-                        source = s[0]
-                        if source and source not in ('UUID=', 'LABEL='):
-                            fstab_ok = True
-                            break
-        except OSError:
-            pass
+        uuid = get_block_device_uuid(lv_path)
+        fstab_ok = bool(uuid and validate_persistent_mount(uuid, self.mount_point, self.fstype))
         if fstab_ok:
             checks.append(ValidationCheck("persistent_mount", True, 3,
                           "Valid entry in /etc/fstab"))
@@ -824,7 +807,8 @@ class LVMExtentWorkflowTask(BaseTask):
             checks.append(ValidationCheck("persistent_mount", False, 0,
                           "No valid fstab entry", max_points=3))
 
-        passed = total_points >= (self.points * 0.7)
+        pv = execute_safe(["pvs", "--noheadings", "-o", "vg_name", self.device])
+        passed = all(check.passed for check in checks) and pv.success and pv.stdout.strip() == self.vg_name
         return ValidationResult(self.id, passed, total_points, self.points, checks)
 
 
@@ -921,6 +905,9 @@ class ExtendVGTask(BaseTask):
         vg = self.vg_name
         dev = self.base_device
 
+        from core.execution_target import verify_allocated_disk
+        if not all(verify_allocated_disk(d, blank=True) for d in (dev, self.new_device)):
+            return False, "Practice disk authorization or blank-state verification failed"
         r = _target_run(['pvcreate', '-ff', '-y', dev], capture_output=True, text=True)
         if r.returncode != 0:
             return False, f"pvcreate {dev} failed: {r.stderr.strip()}"
@@ -969,7 +956,7 @@ class ExtendVGTask(BaseTask):
 
         # Check 2: PV is part of VG (6 points)
         result = execute_safe(['pvs', '--noheadings', '-o', 'vg_name', self.new_device])
-        if result.success and self.vg_name in result.stdout:
+        if result.success and self.vg_name == result.stdout.strip():
             checks.append(ValidationCheck("pv_in_vg", True, 6, f"Device added to {self.vg_name}"))
             total_points += 6
         else:

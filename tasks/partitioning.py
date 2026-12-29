@@ -103,7 +103,7 @@ class CreateMBRPartitionTask(BaseTask):
         ]
 
     def generate(self, **params):
-        self.params["device"] = params.get("device", _random_device())
+        self.params["device"] = params.get("device") or _random_device()
         self.params["size_mb"] = params.get("size", random.choice([100, 150, 200, 300]))
         self.params["part_num"] = params.get("part_num", random.randint(1, 3))
         self.params["part_type"] = params.get("part_type", "primary")
@@ -147,7 +147,7 @@ class CreateMBRPartitionTask(BaseTask):
         part_dev = _partition_dev(dev, pnum)
         res2 = execute_safe(["lsblk", "-ln", "-o", "NAME,TYPE", dev])
         part_name = part_dev.split("/")[-1]
-        if res2.success and part_name in res2.stdout:
+        if res2.success and any(row.split()[:2] == [part_name, "part"] for row in res2.stdout.splitlines()):
             checks.append(ValidationCheck("partition_exists", True, 4, f"Partition {part_dev} exists"))
             total += 4
         else:
@@ -158,7 +158,7 @@ class CreateMBRPartitionTask(BaseTask):
         if res3.success:
             for line in res3.stdout.strip().splitlines():
                 parts = line.split()
-                if len(parts) >= 2 and part_name in parts[0]:
+                if len(parts) >= 2 and part_name == parts[0]:
                     try:
                         actual_mb = int(parts[1]) / (1024 * 1024)
                         tolerance = size * 0.15
@@ -203,7 +203,7 @@ class CreateGPTPartitionTask(BaseTask):
         ]
 
     def generate(self, **params):
-        self.params["device"] = params.get("device", _random_device())
+        self.params["device"] = params.get("device") or _random_device()
         self.params["size_mb"] = params.get("size", random.choice([100, 150, 200, 300]))
         self.params["part_name"] = params.get("name", random.choice(["data", "apps", "backup", "logs"]))
 
@@ -254,7 +254,7 @@ class CreateGPTPartitionTask(BaseTask):
         if res3.success:
             for line in res3.stdout.strip().splitlines():
                 cols = line.split()
-                if len(cols) >= 2 and part_name in cols[0]:
+                if len(cols) >= 2 and part_name == cols[0]:
                     try:
                         actual_mb = int(cols[1]) / (1024 * 1024)
                         if abs(actual_mb - size) <= size * 0.15:
@@ -298,7 +298,7 @@ class ResizePartitionTask(BaseTask):
         ]
 
     def generate(self, **params):
-        self.params["device"] = params.get("device", _random_device())
+        self.params["device"] = params.get("device") or _random_device()
         self.params["part_num"] = params.get("part_num", 1)
         self.params["new_size_mb"] = params.get("new_size", random.choice([300, 350, 400]))
 
@@ -332,7 +332,7 @@ class ResizePartitionTask(BaseTask):
 
         # Check 1: Partition exists  (5 pts)
         res = execute_safe(["lsblk", "-ln", "-o", "NAME,TYPE", dev])
-        if res.success and part_name in res.stdout:
+        if res.success and any(row.split()[:2] == [part_name, "part"] for row in res.stdout.splitlines()):
             checks.append(ValidationCheck("partition_exists", True, 5, f"Partition {part_dev} exists"))
             total += 5
         else:
@@ -344,7 +344,7 @@ class ResizePartitionTask(BaseTask):
         if res2.success:
             for line in res2.stdout.strip().splitlines():
                 cols = line.split()
-                if len(cols) >= 2 and part_name in cols[0]:
+                if len(cols) >= 2 and part_name == cols[0]:
                     try:
                         actual_mb = int(cols[1]) / (1024 * 1024)
                         tolerance = new_size * 0.10
@@ -394,7 +394,7 @@ class DeletePartitionTask(BaseTask):
         ]
 
     def generate(self, **params):
-        self.params["device"] = params.get("device", _random_device())
+        self.params["device"] = params.get("device") or _random_device()
         self.params["part_num"] = params.get("part_num", random.choice([1, 2, 3]))
 
         dev = self.params["device"]
@@ -426,7 +426,7 @@ class DeletePartitionTask(BaseTask):
 
         # Check 1: Partition should NOT exist  (4 pts)
         res = execute_safe(["lsblk", "-ln", "-o", "NAME", dev])
-        if res.success and part_name not in res.stdout:
+        if res.success and part_name not in res.stdout.splitlines():
             checks.append(ValidationCheck("partition_deleted", True, 4, f"Partition {pnum} deleted successfully"))
             total += 4
         else:
@@ -469,7 +469,7 @@ class PartitionAndFormatTask(BaseTask):
         ]
 
     def generate(self, **params):
-        self.params["device"] = params.get("device", _random_device())
+        self.params["device"] = params.get("device") or _random_device()
         self.params["part_num"] = params.get("part_num", 1)
         # Pick fstype first: RHEL 10 mkfs.xfs refuses filesystems <= 300MB, so an
         # XFS partition must be larger than that. Loop practice disks are 500MB,
@@ -518,8 +518,14 @@ class PartitionAndFormatTask(BaseTask):
 
         # Check 1: Partition exists  (3 pts)
         res = execute_safe(["lsblk", "-ln", "-o", "NAME,TYPE", dev])
-        if res.success and part_name in res.stdout:
-            checks.append(ValidationCheck("partition_exists", True, 3, f"Partition {part_dev} exists"))
+        size_result = execute_safe(["lsblk", "-bdn", "-o", "SIZE", part_dev])
+        try:
+            size_ok = size_result.success and abs(int(size_result.stdout.strip()) / (1024 * 1024)
+                                                   - self.params["size_mb"]) <= self.params["size_mb"] * 0.15
+        except ValueError:
+            size_ok = False
+        if res.success and size_ok and any(row.split()[:2] == [part_name, "part"] for row in res.stdout.splitlines()):
+            checks.append(ValidationCheck("partition_exists", True, 3, f"Partition {part_dev} exists with requested size"))
             total += 3
         else:
             checks.append(ValidationCheck("partition_exists", False, 0, f"Partition {part_dev} not found", max_points=3))
@@ -535,7 +541,7 @@ class PartitionAndFormatTask(BaseTask):
 
         # Check 3: Mounted at correct point  (3 pts)
         res3 = execute_safe(["findmnt", "-rn", "-o", "TARGET", part_dev])
-        if res3.success and mp in res3.stdout:
+        if res3.success and mp in res3.stdout.splitlines():
             checks.append(ValidationCheck("mounted", True, 3, f"Mounted at {mp}"))
             total += 3
         else:
@@ -544,38 +550,24 @@ class PartitionAndFormatTask(BaseTask):
         # Check 4: fstab entry with UUID  (4 pts)
         res4 = execute_safe(["blkid", "-o", "value", "-s", "UUID", part_dev])
         uuid = res4.stdout.strip() if res4.success else ""
-        fstab_ok = False
-        fstab_uuid = False
-        try:
-            with open("/etc/fstab", "r") as f:
-                for line in f:
-                    stripped = line.strip()
-                    if stripped.startswith("#") or not stripped:
-                        continue
-                    if mp in stripped:
-                        fstab_ok = True
-                        if uuid and uuid in stripped:
-                            fstab_uuid = True
-                        break
-        except Exception:
-            pass
-
+        from validators.system_validators import validate_persistent_mount
+        fstab_uuid = bool(uuid and validate_persistent_mount(uuid, mp, fs))
+        fstab_ok = validate_persistent_mount(part_dev, mp, fs)
         if fstab_uuid:
             checks.append(ValidationCheck("fstab_uuid", True, 4, "fstab entry present with UUID"))
             total += 4
         elif fstab_ok:
-            checks.append(ValidationCheck("fstab_uuid", True, 2, "fstab entry present but NOT using UUID (partial credit)"))
+            checks.append(ValidationCheck("fstab_uuid", False, 2, "fstab entry present but NOT using UUID (partial credit)"))
             total += 2
         else:
             checks.append(ValidationCheck("fstab_uuid", False, 0, "No fstab entry found", max_points=4))
 
         # Check 5: mount point directory exists  (2 pts)
-        import os
-        if os.path.isdir(mp):
+        if execute_safe(["test", "-d", mp]).success:
             checks.append(ValidationCheck("mount_dir", True, 2, f"Mount point {mp} exists"))
             total += 2
         else:
             checks.append(ValidationCheck("mount_dir", False, 0, f"Mount point {mp} missing", max_points=2))
 
-        passed = total >= (self.points * 0.6)
+        passed = all(check.passed for check in checks)
         return ValidationResult(self.id, passed, total, self.points, checks)

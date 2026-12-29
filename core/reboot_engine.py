@@ -42,8 +42,24 @@ class RebootEngine:
         logger.info("Starting reboot simulation...")
 
         # Phase 1: Check boot-critical configurations
-        with use_execution_target(target):
-            boot_success, boot_blockers = self._check_boot_critical()
+        targets = [target] if target is not None else []
+        if target is None:
+            seen = set()
+            for task in tasks:
+                candidate = getattr(task, "execution_target", None)
+                if candidate is not None and candidate.is_remote is True:
+                    key = (candidate.host, candidate.user)
+                    if key not in seen:
+                        seen.add(key)
+                        targets.append(candidate)
+            if not targets:
+                targets = [None]
+        boot_success, boot_blockers = True, []
+        for candidate in targets:
+            with use_execution_target(candidate):
+                ok, blockers = self._check_boot_critical()
+            boot_success = boot_success and ok
+            boot_blockers.extend(blockers)
 
         if not boot_success:
             logger.warning(f"Boot failed! Blockers: {boot_blockers}")

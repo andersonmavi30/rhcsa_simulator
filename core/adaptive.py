@@ -285,7 +285,9 @@ class AdaptiveMode:
         # Change the system for this task before the candidate works on it.
         fmt.clear_screen()
         print(fmt.bold("Preparing task environment..."))
-        task_env.setup_task(task)
+        state = task_env.setup_task(task)
+        if isinstance(state, dict) and state.get("unavailable"):
+            raise StopIteration
 
         vm_id = getattr(task, "vm_id", None)
         self.context.start_task(

@@ -10,7 +10,7 @@ from core.validator import ValidationCheck, ValidationResult
 from validators.system_validators import (
     get_filesystem_type, validate_filesystem_type,
     get_block_device_uuid, get_mounted_devices,
-    validate_persistent_mount, validate_swap_active, get_total_swap
+    validate_persistent_mount, validate_swap_active, get_total_swap, mounted_device_matches
 )
 from validators.file_validators import validate_file_contains
 from validators.safe_executor import execute_safe
@@ -151,7 +151,7 @@ class MountFilesystemTask(BaseTask):
             if mount['mount_point'] == self.mount_point:
                 mounted = True
                 # Check if correct device is mounted
-                if self.device in mount['device']:
+                if self.device == mount['device'] or mounted_device_matches(self.device, self.mount_point):
                     checks.append(ValidationCheck(
                         name="correct_device",
                         passed=True,
@@ -247,8 +247,7 @@ class PersistentMountTask(BaseTask):
         total_points = 0
 
         # Check 1: Currently mounted (3 points)
-        mounts = get_mounted_devices()
-        currently_mounted = any(m['mount_point'] == self.mount_point for m in mounts)
+        currently_mounted = mounted_device_matches(self.device, self.mount_point, self.fstype)
 
         if currently_mounted:
             checks.append(ValidationCheck(
@@ -269,7 +268,7 @@ class PersistentMountTask(BaseTask):
 
         # Check 2: Entry in /etc/fstab (5 points)
         uuid = get_block_device_uuid(self.device)
-        if uuid and validate_persistent_mount(uuid, self.mount_point, self.fstype):
+        if uuid and validate_persistent_mount(uuid, self.mount_point, self.fstype, self.options):
             checks.append(ValidationCheck(
                 name="fstab_entry",
                 passed=True,
@@ -280,7 +279,7 @@ class PersistentMountTask(BaseTask):
         elif validate_persistent_mount(self.device, self.mount_point, self.fstype):
             checks.append(ValidationCheck(
                 name="fstab_entry",
-                passed=True,
+                passed=False,
                 points=3,
                 message=f"Entry exists in /etc/fstab but not using UUID (partial credit)"
             ))
@@ -314,8 +313,7 @@ class PersistentMountTask(BaseTask):
             ))
 
         # Check 4: Mount point exists (2 points)
-        import os
-        if os.path.exists(self.mount_point) and os.path.isdir(self.mount_point):
+        if execute_safe(["test", "-d", self.mount_point]).success:
             checks.append(ValidationCheck(
                 name="mount_point_exists",
                 passed=True,
@@ -332,7 +330,7 @@ class PersistentMountTask(BaseTask):
                 message=f"Mount point {self.mount_point} doesn't exist"
             ))
 
-        passed = total_points >= (self.points * 0.7)
+        passed = all(check.passed for check in checks)
         return ValidationResult(self.id, passed, total_points, self.points, checks)
 
 
@@ -529,6 +527,9 @@ class ExtendFilesystemTask(BaseTask):
             return False, "No unused practice disk available on the target VM"
         self.pv_dev = pv_dev
 
+        from core.execution_target import verify_allocated_disk
+        if not verify_allocated_disk(pv_dev, blank=True):
+            return False, "Practice disk identity or blank-state verification failed"
         r = _target_run(['pvcreate', '-ff', '-y', pv_dev], capture_output=True, text=True)
         if r.returncode != 0:
             return False, f"pvcreate failed: {r.stderr.strip()}"
@@ -619,7 +620,7 @@ class ExtendFilesystemTask(BaseTask):
         )
         mount_point = mount_result.stdout.strip()
 
-        if mount_point:
+        if mount_point == self.mount_point:
             try:
                 df_result = _target_run(
                     ['df', '-Pm', mount_point],
@@ -668,7 +669,7 @@ class ExtendFilesystemTask(BaseTask):
                 message="Filesystem not mounted or not accessible"
             ))
 
-        passed = total_points >= (self.points * 0.7)
+        passed = all(check.passed for check in checks)
         return ValidationResult(self.id, passed, total_points, self.points, checks)
 
 
@@ -819,6 +820,7 @@ class UnmountFilesystemTask(BaseTask):
         self.mount_point = None
 
     def generate(self, **params):
+        self.device = params.get('device') or get_practice_device() or '/dev/vdb'
         self.mount_point = params.get('mount_point', f'/mnt/data{random.randint(1,99)}')
 
         mounts_before = get_mounted_devices()

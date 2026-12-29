@@ -38,14 +38,20 @@ def session_reset(verbose=True):
     # and disputes, so the NEXT session is where it gets undone.
     try:
         from tasks.troubleshooting import restore_any_active_fault
-        restore_any_active_fault()
+        ok, msg = restore_any_active_fault()
+        if not ok and msg != "No active fault":
+            _report_cleanup_error("Restoring previous task resources", msg, verbose)
     except Exception as exc:
         _report_cleanup_error("Restoring a previous troubleshooting fault", exc, verbose)
 
-    try:
-        helpers.reset_practice_loops()
-    except Exception as exc:
-        _report_cleanup_error("Resetting practice disks", exc, verbose)
+    from core import lab_machine
+    remote_config = lab_machine.load_config() or {}
+    remote_session = bool(remote_config.get("host") and not remote_config.get("adopted_from"))
+    if not remote_session:
+        try:
+            helpers.reset_practice_loops()
+        except Exception as exc:
+            _report_cleanup_error("Resetting practice disks", exc, verbose)
 
     # Clear a stale exam countdown left by an interrupted exam.
     try:
@@ -56,7 +62,7 @@ def session_reset(verbose=True):
 
     try:
         from core import lab_cleanup
-        done = lab_cleanup.clean(dry_run=False)
+        done = [] if remote_session else lab_cleanup.clean(dry_run=False)
     except Exception as exc:
         _report_cleanup_error("Cleaning leftover lab artifacts", exc, verbose)
         done = []
@@ -92,6 +98,8 @@ def setup_task(task, verbose=True):
     exactly what was broken (i.e. the answer), so it goes to the log only.
     """
     state = {'fault': False, 'setup': False}
+    task._environment_prepared = False
+    task._resource_error = None
 
     try:
         from core.execution_target import target_for_task, use_execution_target
@@ -102,6 +110,14 @@ def setup_task(task, verbose=True):
         if hasattr(task, "resolve_target_resources"):
             with use_execution_target(target):
                 task.resolve_target_resources()
+                if target.is_remote and target.disk_identities:
+                    from core.remote_storage import record_allocation, prepare_task
+                    record_allocation(task)
+                    prepare_task(task)
+        if target.is_remote:
+            from core.remote_network_storage import record_task
+            record_task(task)
+        task._resource_bound = True
 
         logger.info(
             "execution target assigned: %s -> %s",
@@ -114,7 +130,14 @@ def setup_task(task, verbose=True):
             getattr(task, "id", "?"),
             exc,
         )
+        task._resource_error = str(exc)
+        task.description = f"Task unavailable: {exc}. Do not perform disk operations."
+        task.hints = []
+        if verbose:
+            print(fmt.warning(task.description))
+        return dict(state, unavailable=True)
 
+    task._environment_prepared = True
     if getattr(task, 'has_fault_injection', False):
         try:
             from core.execution_target import use_execution_target
@@ -122,12 +145,22 @@ def setup_task(task, verbose=True):
             with use_execution_target(getattr(task, "execution_target", None)):
                 ok, msg = task.inject_fault()
             state['fault'] = ok
+            if getattr(task, 'disk_slots', 0) and not ok:
+                task._resource_error = msg
+                task.description = f'Task unavailable: {msg}'
+                task.hints = []
+                return dict(state, unavailable=True)
             logger.info("fault %s: %s: %s", "armed" if ok else "skipped", task.id, msg)
             if verbose:
                 print(fmt.dim("  Scenario prepared — the described symptom is live.") if ok
                       else fmt.warning("  Scenario could not be set up (details in the log) — task is descriptive only."))
         except Exception as e:
             logger.warning("fault error: %s: %s", getattr(task, 'id', '?'), e)
+            if getattr(task, "disk_slots", 0):
+                task._resource_error = str(e)
+                task.description = f"Task unavailable: {e}"
+                task.hints = []
+                return dict(state, unavailable=True)
             if verbose:
                 print(fmt.warning("  Scenario setup error (details in the log)."))
 
@@ -202,6 +235,20 @@ def reset_after_task(task):
     """
     if getattr(task, 'disk_slots', 0) <= 0:
         return True
+    target = getattr(task, "execution_target", None)
+    if target is not None and target.is_remote:
+        if target.disk_identities and getattr(task, "_environment_prepared", False):
+            from core.remote_storage import cleanup_task
+            ok, msg = cleanup_task(task)
+            if not ok:
+                print(fmt.warning(msg))
+                return False
+            task._environment_prepared = False
+        return True
+    from core import lab_machine
+    cfg = lab_machine.load_config() or {}
+    if cfg.get("host") and not cfg.get("adopted_from"):
+        return False
     from utils import helpers
     try:
         helpers.reset_practice_loops()
@@ -226,6 +273,24 @@ def session_teardown(tasks, verbose=True):
         print(fmt.dim("Restoring the machine to a clean state..."))
     for task in tasks or []:
         target = getattr(task, "execution_target", None)
+        if target is not None and target.is_remote and target.disk_identities:
+            reset_after_task(task)
+            continue
+        if target is not None and target.is_remote:
+            from core.remote_network_storage import TASK_IDS, cleanup_task
+            if task.id in TASK_IDS:
+                result = cleanup_task(task)
+                if result and not result[0]:
+                    print(fmt.warning(result[1]))
+                continue
+        if getattr(task, "_resource_error", None) or (
+                target is not None and target.is_remote
+                and not getattr(task, "_environment_prepared", False)):
+            continue
+        # Unstarted remote tasks still have their constructor's local target.
+        from core import lab_machine
+        if lab_machine.get_host() and not getattr(task, "_environment_prepared", False):
+            continue
         if getattr(task, 'has_fault_injection', False):
             try:
                 with use_execution_target(target):
