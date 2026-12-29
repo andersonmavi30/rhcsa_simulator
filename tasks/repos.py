@@ -741,8 +741,10 @@ class ConfigureBaseOSAppStreamTask(BaseTask):
 
         # Check 5: Both repos visible in dnf repolist (3 points)
         result = execute_safe(['dnf', 'repolist'])
-        if result.stdout.strip():
-            stdout_lower = result.stdout.lower()
+        repolist_output = f"{result.stdout}\n{result.stderr}"
+
+        if repolist_output.strip():
+            stdout_lower = repolist_output.lower()
             baseos_visible = (self.baseos_repo_id.lower() in stdout_lower or
                               'baseos' in stdout_lower)
             appstream_visible = (self.appstream_repo_id.lower() in stdout_lower or

@@ -106,3 +106,10 @@ def test_baseos_appstream_repolist_accepts_nonzero_with_stdout():
     empty_by_name = {c.name: c for c in empty_res.checks}
     assert empty_by_name["repos_visible"].passed is False
     assert empty_by_name["repos_visible"].points == 0
+
+    from core.lab_machine import RemoteOutput
+
+    stderr_res = grade(task, {("dnf", "repolist"): (1, RemoteOutput("", repolist_out))})
+    stderr_by_name = {c.name: c for c in stderr_res.checks}
+    assert stderr_by_name["repos_visible"].passed is True
+    assert stderr_by_name["repos_visible"].points == 3
