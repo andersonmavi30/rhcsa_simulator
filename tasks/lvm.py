@@ -879,6 +879,10 @@ class ExtendVGTask(BaseTask):
         if params.get('base_device') and params.get('new_device'):
             self.base_device = params['base_device']
             self.new_device = params['new_device']
+        elif self.execution_target.is_remote:
+            # Descriptive placeholders only; resolve_target_resources replaces
+            # them with two authorized VM2 disks before the task is presented.
+            self.base_device, self.new_device = "/dev/loop0", "/dev/loop1"
         elif device_allocation_active():
             self.base_device = params.get('base_device') or allocate_practice_device() or '/dev/loop0'
             self.new_device = params.get('new_device') or allocate_practice_device() or '/dev/loop1'

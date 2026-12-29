@@ -129,7 +129,7 @@ class ExamSession:
             else:
                 disk_budget = helpers.loop_device_capacity() + len(helpers.get_spare_real_disks())
         except Exception:
-            disk_budget = None
+            disk_budget = 0
 
         # Generate domain-balanced tasks.
         print("\nGenerating exam tasks...")
@@ -139,8 +139,9 @@ class ExamSession:
             progressive=self.progressive,
         )
 
-        if not self.tasks:
-            print(fmt.error("Error: Could not generate exam tasks"))
+        if len(self.tasks) != self.task_count:
+            print(fmt.error(f"Could not generate {self.task_count} eligible tasks; found {len(self.tasks)}."))
+            self.tasks = []
             return None
 
         print(
@@ -165,19 +166,26 @@ class ExamSession:
             pass
 
         # Assign execution targets (VM1 controller, VM2 practice, VM3 NFS/rescue).
+        initial = list(self.tasks)
+        drawn = {task.id for task in initial}
         self._assign_execution_targets()
-        if not self.tasks:
-            print(fmt.error("No tasks could be prepared safely. Check the lab configuration."))
+        failed_domains = {task.exam_domain for task in initial if task not in self.tasks}
+        self._refill_unavailable_tasks(drawn, failed_domains)
+        if len(self.tasks) != self.task_count:
+            self._abort_incomplete_exam("Not enough tasks could be assigned safely.")
             return None
 
         # Inject faults and establish negative preconditions.
         self._inject_exam_faults()
         self.tasks = [t for t in self.tasks
                       if not isinstance(getattr(t, "_resource_error", None), str)]
-        if not self.tasks:
-            print(fmt.error("No tasks could be prepared safely."))
+        if len(self.tasks) != self.task_count:
+            self._abort_incomplete_exam("A fault scenario could not be prepared safely.")
             return None
         self._setup_task_environments()
+        if any(isinstance(getattr(t, "_resource_error", None), str) for t in self.tasks):
+            self._abort_incomplete_exam("A starting-state setup failed.")
+            return None
 
         # Sanity-check task setup.
         self._sanity_check_tasks()
@@ -227,8 +235,58 @@ class ExamSession:
         )
         print("=" * 60)
 
+    def _abort_incomplete_exam(self, reason):
+        # No candidate has started; restore recorded changes and never score a
+        # shortened exam. Retain recovery records when a VM is unavailable.
+        from core import task_env
+        print(fmt.error(f"{reason} Exam cancelled before the timer started."))
+        task_env.session_teardown(self.tasks, verbose=False)
+        self.tasks = []
+
+    def _refill_unavailable_tasks(self, drawn, failed_domains=()):
+        """Replace failed bindings with distinct, eligible, non-disk tasks.
+
+        Already allocated disks are never reallocated. Progressive exams stay
+        within studied categories. A finite bank guarantees termination.
+        """
+        if len(self.tasks) >= self.task_count:
+            return
+        categories = TaskRegistry.categories_in_scope()
+        if self.progressive:
+            from config.study_mapping import get_categories_for_chapters
+            from core.study_progress import get_study_progress
+            allowed = set(get_categories_for_chapters(get_study_progress().get_studied_chapters()))
+            categories = [c for c in categories if c in allowed]
+        import random
+        random.shuffle(categories)
+        categories.sort(key=lambda c: settings.CATEGORY_TO_DOMAIN.get(c) not in failed_domains)
+        # Preserve the already successful tasks; bind replacements separately.
+        accepted = list(self.tasks)
+        from core import preflight
+        for category in categories:
+            while len(accepted) < self.task_count:
+                task = TaskRegistry.get_random_task(
+                    category=category, mode="exam", skip_reboot=True,
+                    exclude_ids=drawn, max_disk_slots=0,
+                )
+                if task is None:
+                    break
+                drawn.add(task.id)
+                self.tasks = [task]
+                try:
+                    preflight.offer_task_packages(self.tasks)
+                except Exception:
+                    logger.warning("Replacement package preflight failed", exc_info=True)
+                self._assign_execution_targets()
+                accepted.extend(self.tasks)
+            if len(accepted) == self.task_count:
+                break
+        self.tasks = accepted
+
     def _start_task_panel(self):
         """Serve the task sheet to a window beside the terminals."""
+        if self.gui_port is None:
+            return
         from core import task_gui
         from core.panel_control import PanelController
 
@@ -352,17 +410,20 @@ class ExamSession:
                             task.check_local_storage_binding()
                     if target.is_remote:
                         if target.disk_identities:
+                            # Reserve before any preparation: a partial failure
+                            # must not allow a second task to reuse the disk.
+                            target.reserved_disks.update(target.disk_identities)
                             from core.remote_storage import record_allocation, prepare_task
                             record_allocation(task)
                             with use_execution_target(target):
                                 prepare_task(task)
-                        target.reserved_disks.update(target.disk_identities)
                 if target.is_remote:
                     from core.remote_network_storage import record_task
                     from core.remote_storage import record_swap_file
                     record_task(task)
                     record_swap_file(task)
                 task._resource_bound = True
+                task._environment_prepared = True
                 logger.info(
                     "execution target assigned: %s -> %s",
                     getattr(task, "id", "?"),

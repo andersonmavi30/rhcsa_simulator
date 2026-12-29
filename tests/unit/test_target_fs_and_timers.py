@@ -180,3 +180,93 @@ def test_archive_setup_extract_wrong_content_and_cleanup(remote_files, monkeypat
     assert not path("vm2", task.archive_path).exists()
     assert not candidate_dir.exists()
     assert not path("vm3", task.extract_path).exists()
+
+
+@pytest.mark.parametrize("stdout", ["", "banner only", "RHCSA_FS:{}", "RHCSA_FS:{\"ok\":true}", "RHCSA_FS:{\"ok\":true,\"value\":\"false\"}", "RHCSA_FS:{\"ok\":true,\"value\":false}\nRHCSA_FS:{\"ok\":true,\"value\":true}"])
+def test_filesystem_invalid_protocol_is_error_not_missing_file(stdout, monkeypatch):
+    monkeypatch.setattr("core.lab_machine.run", lambda *args, **kwargs: (0, RemoteOutput(stdout, "")))
+    target = lab_target("vm2")
+    with use_execution_target(target), pytest.raises(OSError, match="invalid filesystem response"):
+        target_fs.exists("/tmp/test")
+    assert target.validation_error
+
+
+def test_filesystem_real_bash_stdin_protocol(tmp_path, monkeypatch):
+    """No SSH/network: the fake executable runs only the trusted filesystem
+    protocol on temporary files, including SSH quoting and stdout/stderr.
+    """
+    import os
+    import sys
+    folder = tmp_path / "vm2"
+    folder.mkdir()
+    path = folder / "spaced ' filename"
+    bin_path = tmp_path / "bin"
+    bin_path.mkdir()
+    ssh = bin_path / "ssh"
+    ssh.write_text("#!" + sys.executable + "\n" + '''
+import json, os, shlex, subprocess, sys
+args = shlex.split(sys.stdin.read())
+assert sys.argv[-2] == "root@vm2.fixture.invalid"
+assert args[:2] == ["python3", "-c"]
+op, paths, kw = json.loads(args[3])
+assert op in {"exists", "read_text", "write_text", "stat", "access"}
+assert paths[0].startswith(os.environ["FS_FIXTURE"] + "/")
+print("login banner", end="", flush=True)
+result = subprocess.run(args, capture_output=True, text=True)
+print(result.stdout, end="")
+print("ssh stderr warning", file=sys.stderr)
+sys.exit(result.returncode)
+''')
+    ssh.chmod(0o700)
+    monkeypatch.setenv("PATH", str(bin_path) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("FS_FIXTURE", str(folder))
+    target = lab_target("vm2.fixture.invalid")
+    with use_execution_target(target):
+        assert not target_fs.exists(path)
+        assert target_fs.write_text(path, "quotes ' + whitespace\n") == len("quotes ' + whitespace\n")
+        assert target_fs.exists(path)
+        assert target_fs.read_text(path) == "quotes ' + whitespace\n"
+        assert target_fs.stat(path).st_size == path.stat().st_size
+
+
+def test_reported_process_script_acl_tasks_read_vm2_and_reject_bad_evidence(remote_files, monkeypatch):
+    from core import lab_machine
+    from tasks.processes import FindProcessByUserTask
+    from tasks.scripting import CreateBasicScriptTask
+    from tasks.permissions import SetACLTask
+    path, history, _ = remote_files
+    original = lab_machine.run
+    acl_text = "user:nobody:r--\n"
+    def dispatch(script, host=None, **kw):
+        command = shlex.split(script)
+        assert host == "vm2"
+        if command[:2] == ["pgrep", "-u"]:
+            return 0, "1234\n5678\n"
+        if command[:2] == ["getfacl", "-p"]:
+            return 0, acl_text
+        if command[:2] == ["bash", "-n"]:
+            result = subprocess.run(["bash", "-n", str(path(host, command[-1]))],
+                                    capture_output=True, text=True)
+            return result.returncode, RemoteOutput(result.stdout, result.stderr)
+        return original(script, host=host, **kw)
+    monkeypatch.setattr(lab_machine, "run", dispatch)
+    process = FindProcessByUserTask().generate(action="list", username="rhcsa-p12345", output="/tmp/procs")
+    process._process_fixture_ready = True
+    script = CreateBasicScriptTask().generate(purpose=("system_info", "show system info"), path="/tmp/script")
+    acl = SetACLTask().generate(file="/tmp/acl", user="nobody", perms="r--")
+    for task in (process, script, acl):
+        task.set_execution_target(lab_target("vm2"), "vm2")
+        assert not ValidationEngine().validate_task(task).passed
+    path("vm2", "/tmp/procs").write_text("PID CMD\n1234 sleep\n5678 sleep\n")
+    path("vm2", "/tmp/script").write_text("#!/bin/bash\nhostname; uname -r\n")
+    path("vm2", "/tmp/script").chmod(0o755)
+    path("vm2", "/tmp/acl").write_text("data")
+    for task in (process, script, acl):
+        assert ValidationEngine().validate_task(task).score == task.points
+        assert ValidationEngine().validate_task(task).passed
+    path("vm2", "/tmp/procs").write_text("PID CMD\n999 sleep\n")
+    path("vm2", "/tmp/script").unlink()
+    acl_text = "user:nobody:rwx\n"
+    for task in (process, script, acl):
+        assert not ValidationEngine().validate_task(task).passed
+    assert all(host == "vm2" for host, _ in history)

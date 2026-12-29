@@ -101,3 +101,55 @@ Additional review details:
 
 The first published audit revision (5c46491) passed **1620 tests** in an
 independent checkout of the actual published commit, with no failures.
+
+## Re-audit after the configured-controller pytest run (2026-12-29)
+
+The controller log had **9 failures / 1,613 passes**. The three reported
+symptoms occurred during pytest, where the SSH subprocess was mocked to return
+empty successful output while the real controller registration was still
+visible. That is not equivalent to a failed live SSH filesystem read. The
+correct response to missing/malformed filesystem JSON is still a validation
+error, never a fallback to the controller and never a fabricated missing file.
+
+- Each test now gets independent VM registrations, practice-disk config,
+  recovery records, flags, study database, countdown and autosave. The default
+  test environment blocks actual SSH and session-wide destructive cleanup;
+  explicit fake VM and disposable-file tests exercise the real protocol.
+- The added `--configured-controller` test option seeds synthetic existing
+  BM2/BM3 registrations, disk selections, flags and recovery records before
+  applying the per-test isolation, and verifies all seeded bytes survive.
+- The filesystem tests exercise the complete SSH command/stdin argument quoting
+  path via a fake executable, preserve exact content and tolerate unrelated
+  stdout/stderr banners. Malformed, empty, duplicate or incorrectly typed
+  replies fail closed. The reported process listing, script and ACL exercises
+  have positive and negative target-specific fixture evidence.
+- ExtendVG no longer enumerates controller loops when generating for VM2.
+  Remote disk cleanup resolves authorization dynamically, preventing a
+  mocked verifier captured during another test from bypassing identity checks.
+  Disk records cannot silently replace pending allocations.
+- Autofs preserves empty/comment-only stock maps, restores recorded practice
+  resources, and recovers an abandoned map only if every entry refers to the
+  exact simulator-owned export on the configured NFS VM. Foreign maps or
+  mounts are left untouched. A complete home-map exercise validates a triggered
+  child mount, then restores the original file and master entry.
+- Selection tries other eligible task generators, excludes already drawn IDs,
+  respects version, mode, difficulty, reboot and disk restrictions, and
+  replaces unbound exam tasks with eligible non-disk candidates (preferring the
+  affected domain). If the requested count cannot safely be reached, or a
+  mutating setup fails, the exam cancels before starting the timer; it is never
+  silently shortened and scored. The 6/20/25-task generator is exercised with
+  three seeds for both RHEL versions with synthetic BM2/BM3 registration.
+- A process-list task now requires the correct PIDs rather than arbitrary
+  nonempty text, and its dedicated processes survive a normal exam duration.
+- The no-GUI exam path no longer tries to start an HTTP panel with port None.
+
+Reproduce the configured-controller regression in an isolated test environment:
+```bash
+python -m pytest -q --configured-controller
+python -m pytest -q
+```
+
+These tests exercise all 204 registered classes through the existing bank-wide
+contracts plus targeted success and failure scenarios. They do not claim all
+204 exercises were completed positively against live RHEL 9/10. Live
+acceptance remains pending; no real lab hosts were contacted in this re-audit.

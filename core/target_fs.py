@@ -52,7 +52,7 @@ try:
     response = {"ok": True, "value": value}
 except OSError as exc:
     response = {"ok": False, "errno": exc.errno, "error": str(exc)}
-print("RHCSA_FS:" + json.dumps(response))
+print("\nRHCSA_FS:" + json.dumps(response))
 '''
 
 
@@ -75,8 +75,19 @@ def _call(op, local, *args, **kwargs):
         if len(rows) != 1:
             raise ValueError("missing or ambiguous response")
         response = json.loads(rows[0])
+        if not isinstance(response, dict) or type(response.get("ok")) is not bool:
+            raise ValueError("invalid response envelope")
+        if response["ok"] and "value" not in response:
+            raise ValueError("missing response value")
+        if not response["ok"] and not isinstance(response.get("error"), str):
+            raise ValueError("missing response error")
+        if response["ok"] and op in {"exists", "lexists", "isfile", "isdir", "islink", "access"} and type(response["value"]) is not bool:
+            raise ValueError("invalid predicate response")
+        if response["ok"] and op == "stat" and not isinstance(response["value"], dict):
+            raise ValueError("invalid stat response")
     except (ValueError, TypeError) as exc:
-        raise OSError(f"{target.name}: invalid filesystem response") from exc
+        target.validation_error = f"{target.name}: invalid filesystem response ({op}: {exc})"
+        raise OSError(target.validation_error) from exc
     if not response["ok"]:
         raise OSError(response.get("errno"), response["error"])
     value = response["value"]

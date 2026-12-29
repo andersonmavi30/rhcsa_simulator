@@ -45,6 +45,9 @@ def remote_bank(monkeypatch):
     monkeypatch.setattr("core.nfs_server.load_config", lambda: {"host": "vm3.fixture.invalid", "exports": ["/exports/rhcsa/shared"]})
     monkeypatch.setattr("core.lab_machine.read_values", lambda *a, **k: (False, {}, "no evidence"))
     monkeypatch.setattr("core.lab_machine.run", _empty_target)
+    def controller_loop_probe():
+        raise AssertionError("Remote task must never enumerate controller loop devices")
+    monkeypatch.setattr("utils.helpers.get_loop_devices", controller_loop_probe)
 
 
 @pytest.mark.parametrize("task_class", BANK, ids=lambda cls: cls.__name__)
@@ -116,3 +119,25 @@ def test_required_readonly_commands_are_allowed(command):
 ])
 def test_new_command_whitelist_does_not_allow_mutation(command):
     assert not SafeCommandExecutor().can_execute(command)
+
+
+@pytest.mark.parametrize("version", [9, 10])
+@pytest.mark.parametrize("count", [6, 20, 25])
+@pytest.mark.parametrize("seed", [17, 100, 207])
+def test_exam_selection_configured_vm2_exact_count(version, count, seed, remote_bank):
+    from config import settings
+    original = settings.get_exam_version()
+    rng = random.getstate()
+    try:
+        settings.set_exam_version(version)
+        random.seed(seed)
+        with patch("subprocess.run", side_effect=AssertionError("controller commands forbidden")) as local:
+            tasks = TaskRegistry.generate_exam(count=count, disk_budget=0)
+            local.assert_not_called()
+        assert len(tasks) == len({task.id for task in tasks}) == count
+        assert all(task.vm_id == "vm2" and task.disk_slots == 0 for task in tasks)
+        assert all(task.exam_eligible and not task.challenge_only and not task.requires_reboot
+                   and TaskRegistry.in_scope(type(task), version) for task in tasks)
+    finally:
+        settings.set_exam_version(original)
+        random.setstate(rng)

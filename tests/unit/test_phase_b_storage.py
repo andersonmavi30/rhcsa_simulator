@@ -181,7 +181,7 @@ def test_remote_cleanup_refuses_changed_identity_and_no_writes():
          patch("core.lab_machine.run", side_effect=fake.run):
         ok, _ = cleanup_record(info)
     assert not ok
-    assert all(c[0] in ("cat", "readlink") for c in fake.calls)
+    assert all(c[0] in ("cat", "readlink") for c in fake.calls), fake.calls
 
 
 def test_verified_reboot_rejects_old_boot_id_until_new_boot_is_ready():

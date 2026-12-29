@@ -15,7 +15,11 @@ def _read(target, command):
 def _file(target, path):
     # Distinguish an absent file from a failed SSH/read operation.
     quoted = target._shell_quote(path)
-    result = target.run_script(f"if test -e {quoted}; then cat {quoted}; else printf '__ABSENT__'; fi")
+    result = target.run_script(
+        f"if test -e {quoted} || test -L {quoted}; then "
+        f"if test -f {quoted} && ! test -L {quoted}; then cat {quoted}; "
+        "else exit 2; fi; else printf '__ABSENT__'; fi"
+    )
     if not result.success:
         raise RuntimeError(f"Cannot inspect {path}")
     return None if result.stdout.strip() == "__ABSENT__" else result.stdout
@@ -47,27 +51,80 @@ def record_task(task):
         if not re.fullmatch(r"/etc/auto\.[A-Za-z0-9_-]+", map_path):
             raise RuntimeError("Invalid practice automount map path")
     master_key = "/-" if auto and not home and task.map_type == "direct" else mount
+    from tasks.troubleshooting import save_fault_state, load_fault_state, clear_fault_state
+    record_id = task.id + SUFFIX
+    info = {
+        "task_id": task.id, "host": target.host, "user": target.user,
+        "mount": mount, "source": source, "map_path": map_path,
+        "master_key": master_key, "indirect": auto and master_key != "/-",
+    }
+    previous = load_fault_state(record_id)
+    if previous:
+        old = previous["restore_info"]
+        if (old.get("host"), old.get("user")) != (target.host, target.user):
+            raise RuntimeError("Previous allocation belongs to another VM; refusing to overwrite it")
+        ok, message = cleanup_record(old)
+        if not ok:
+            raise RuntimeError(message)
+        clear_fault_state(record_id)
+
+    if auto:
+        map_text = _file(target, map_path)
+        master = _file(target, "/etc/auto.master") or ""
+        _check_master(master, info)
+        if map_text is not None:
+            # The stock /etc/auto.home can be empty or comments-only. Keep that
+            # baseline, rather than deleting a distribution-owned file.
+            entries = _entries(map_text)
+            if not entries:
+                info["original_map"] = map_text
+            else:
+                # Recover abandoned configurations only when every entry
+                # points to the exact simulator-owned export on the configured
+                # NFS VM. Never remove a foreign user's automount map.
+                if not export.startswith("/exports/rhcsa/"):
+                    raise RuntimeError(f"{map_path} has an existing non-practice map")
+                _check_map(map_text, info)
+                # Record ownership before cleanup so an interruption is safe.
+                save_fault_state(record_id, info)
+                ok, message = cleanup_record(info)
+                if not ok:
+                    raise RuntimeError(message)
+                clear_fault_state(record_id)
+                master = _file(target, "/etc/auto.master") or ""
+        if any(fields[:2] == [master_key, map_path] for fields in _entries(master)):
+            raise RuntimeError(f"Existing autofs configuration for {mount}; clean its master entry first")
     if _mounts(target, mount):
         raise RuntimeError(f"{mount} already mounted. Clean the previous lab task before continuing.")
     fstab = _read(target, ["cat", "/etc/fstab"])
     if any(line.split("#", 1)[0].split()[1:2] == [mount] for line in fstab.splitlines()):
         raise RuntimeError(f"{mount} already configured in fstab")
-    if auto:
-        if _file(target, map_path) is not None:
-            raise RuntimeError(f"{map_path} already exists; preserve it or clean previous lab task")
-        master = _file(target, "/etc/auto.master") or ""
-        for line in master.splitlines():
-            fields = line.split("#", 1)[0].split()
-            if len(fields) > 1 and (fields[1] == map_path or (master_key != "/-" and fields[0] == mount)):
-                raise RuntimeError(f"Existing autofs configuration for {mount}")
-    from tasks.troubleshooting import save_fault_state, load_fault_state
-    if load_fault_state(task.id + SUFFIX):
-        raise RuntimeError("A previous allocation still requires cleanup; refusing to overwrite it")
-    save_fault_state(task.id + SUFFIX, {
-        "task_id": task.id, "host": target.host, "user": target.user,
-        "mount": mount, "source": source, "map_path": map_path,
-        "master_key": master_key, "indirect": auto and master_key != "/-",
-    })
+    save_fault_state(record_id, info)
+
+
+def _entries(text):
+    return [fields for line in text.splitlines()
+            if (fields := line.split("#", 1)[0].split())]
+
+
+def _check_master(master, info):
+    for fields in _entries(master):
+        if len(fields) < 2:
+            continue
+        key, path = fields[:2]
+        if path == info["map_path"] and key != info["master_key"]:
+            raise RuntimeError("Automount map is used by another master entry")
+        if key == info["mount"] and path != info["map_path"]:
+            raise RuntimeError("Unexpected automount master entry")
+
+
+def _check_map(text, info):
+    key = "*" if info["indirect"] else info["mount"]
+    expected = info["source"] + "/&" if info["indirect"] else info["source"]
+    for fields in _entries(text):
+        if len(fields) < 2 or fields[0] != key or fields[-1] != expected:
+            raise RuntimeError("Unexpected automount map contents")
+
 
 
 def _replace(target, path, old, new):
@@ -103,13 +160,10 @@ def cleanup_record(info):
         # Check map content before changing anything; preserve unrelated entries.
         map_text = _file(target, map_path) if map_path else None
         master = _file(target, "/etc/auto.master") if map_path else None
-        if map_text:
-            key = "*" if info["indirect"] else mount
-            expected = source + "/&" if info["indirect"] else source
-            for line in map_text.splitlines():
-                fields = line.split("#", 1)[0].split()
-                if fields and (fields[0] != key or fields[-1] != expected):
-                    raise RuntimeError("Unexpected automount map contents")
+        if map_text is not None:
+            _check_map(map_text, info)
+        if master is not None:
+            _check_master(master, info)
         for dest, _, fstype in sorted(rows, key=lambda r: len(r[0]), reverse=True):
             if fstype != "autofs":
                 _read(target, ["umount", dest])
@@ -119,7 +173,13 @@ def cleanup_record(info):
                 updated = "".join(line for line in master.splitlines(keepends=True)
                                   if line.split("#", 1)[0].split()[:2] != [info["master_key"], map_path])
                 _replace(target, "/etc/auto.master", master, updated)
-            if map_text is not None:
+            if "original_map" in info:
+                if map_text is None:
+                    # The baseline cannot be safely restored if the original
+                    # file disappeared (including its ownership and mode).
+                    raise RuntimeError("Original automount map missing; manual recovery required")
+                _replace(target, map_path, map_text, info["original_map"])
+            elif map_text is not None:
                 _read(target, ["rm", "--", map_path])
             active = target.run(["systemctl", "is-active", "autofs"])
             if active.success and active.stdout.strip() == "active":

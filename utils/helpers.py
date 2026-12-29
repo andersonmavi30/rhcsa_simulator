@@ -752,7 +752,7 @@ def get_loop_devices():
     import subprocess
     import os
 
-    loop_dir = '/var/lib/rhcsa-simulator/loops'
+    loop_dir = os.path.join(os.path.dirname(PRACTICE_DEVICE_CONFIG), "loops")
     if not os.path.exists(loop_dir):
         return []
 
@@ -782,6 +782,10 @@ def get_swap_practice_device():
     import os
 
     from core import lab_machine
+    from core.execution_target import get_active_target
+    target = get_active_target()
+    if target is not None and target.is_remote:
+        return None  # VM2 allocation is deferred to resolve_target_resources.
     config = lab_machine.load_config() or {}
     if config.get("host") and not config.get("adopted_from") and not device_allocation_active():
         return None
@@ -798,7 +802,7 @@ def get_swap_practice_device():
         return cfg['devices'][-1]
 
     # Loop mode: find disk2.img
-    disk2_img = '/var/lib/rhcsa-simulator/loops/disk2.img'
+    disk2_img = os.path.join(os.path.dirname(PRACTICE_DEVICE_CONFIG), "loops", "disk2.img")
     if os.path.exists(disk2_img):
         try:
             result = subprocess.run(
@@ -831,7 +835,7 @@ def create_practice_devices(count=3, size_mb=500):
     import subprocess
     import os
 
-    loop_dir = '/var/lib/rhcsa-simulator/loops'
+    loop_dir = os.path.join(os.path.dirname(PRACTICE_DEVICE_CONFIG), "loops")
     os.makedirs(loop_dir, exist_ok=True)
 
     created_devices = []
@@ -889,7 +893,7 @@ def cleanup_practice_devices():
     """
     import os
 
-    loop_dir = '/var/lib/rhcsa-simulator/loops'
+    loop_dir = os.path.join(os.path.dirname(PRACTICE_DEVICE_CONFIG), "loops")
     cfg = get_practice_device_config()
 
     try:
@@ -1081,7 +1085,7 @@ def reset_practice_loops(count=3, size_mb=500):
     """
     import subprocess
 
-    loop_dir = '/var/lib/rhcsa-simulator/loops'
+    loop_dir = os.path.join(os.path.dirname(PRACTICE_DEVICE_CONFIG), "loops")
 
     # 0. Remove stray practice VGs first — active LVs from interrupted sessions
     #    hold the loops open via device-mapper and block detach.
@@ -1140,6 +1144,10 @@ def get_practice_device():
         str: Device path or None if none available
     """
     from core import lab_machine
+    from core.execution_target import get_active_target
+    target = get_active_target()
+    if target is not None and target.is_remote:
+        return None  # VM2 allocation is deferred to resolve_target_resources.
     config = lab_machine.load_config() or {}
     if config.get("host") and not config.get("adopted_from") and not device_allocation_active():
         return None  # VM2 resolves the actual disk before displaying the task
@@ -1209,7 +1217,7 @@ def loop_device_capacity(size_mb=500, reserve_mb=1024):
     the count currently attached."""
     existing = len(get_loop_devices())
     try:
-        base = '/var/lib/rhcsa-simulator'
+        base = os.path.dirname(PRACTICE_DEVICE_CONFIG)
         os.makedirs(base, exist_ok=True)
         st = os.statvfs(base)
         free_mb = st.f_bavail * st.f_frsize // (1024 * 1024)

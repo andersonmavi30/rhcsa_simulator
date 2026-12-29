@@ -199,6 +199,8 @@ class TaskRegistry:
         difficulty=None,
         skip_reboot=False,
         mode=None,
+        exclude_ids=None,
+        max_disk_slots=None,
     ):
         """
         Return one generated task matching the requested filters.
@@ -317,57 +319,39 @@ class TaskRegistry:
             if not task_classes:
                 return None
 
-        # Filter by difficulty.
-        if difficulty:
-            filtered = []
-
-            for task_class in task_classes:
-                try:
-                    instance = task_class()
-
-                    if instance.difficulty == difficulty:
-                        filtered.append(task_class)
-                except Exception:
-                    pass
-
-            if filtered:
-                task_classes = filtered
-
-        # Filter out tasks that require reboots.
-        if skip_reboot:
-            no_reboot = []
-
-            for task_class in task_classes:
-                try:
-                    instance = task_class()
-
-                    if not instance.requires_reboot:
-                        no_reboot.append(task_class)
-                except Exception:
-                    pass
-
-            if no_reboot:
-                task_classes = no_reboot
-
-        if not task_classes:
-            return None
-
-        task_class = random.choice(task_classes)
-
-        try:
-            task = task_class()
-            from core.execution_target import target_for_task, use_execution_target
-            target, vm_id = target_for_task(task)
-            task.set_execution_target(target, vm_id=vm_id)
-            with use_execution_target(target):
-                task.generate()
-            return task
-        except Exception as exc:
-            logger.error(
-                f"Error creating task from "
-                f"{task_class.__name__}: {exc}"
-            )
-            return None
+        # Build a finite candidate list once. One broken generator must not
+        # prevent another eligible class from being selected.
+        excluded = set(exclude_ids or ())
+        candidates = []
+        matching_difficulty = False
+        for task_class in task_classes:
+            try:
+                task = task_class()
+                if difficulty and task.difficulty == difficulty:
+                    matching_difficulty = True
+                if task.id in excluded:
+                    continue
+                if skip_reboot and task.requires_reboot:
+                    continue
+                if max_disk_slots is not None and task.disk_slots > max_disk_slots:
+                    continue
+                candidates.append(task)
+            except Exception as exc:
+                logger.warning("Could not instantiate %s: %s", task_class.__name__, exc)
+        random.shuffle(candidates)
+        if difficulty and matching_difficulty:
+            candidates = [task for task in candidates if task.difficulty == difficulty]
+        for task in candidates:
+            try:
+                from core.execution_target import target_for_task, use_execution_target
+                target, vm_id = target_for_task(task)
+                task.set_execution_target(target, vm_id=vm_id)
+                with use_execution_target(target):
+                    task.generate()
+                return task
+            except Exception as exc:
+                logger.error("Error creating task from %s: %s", type(task).__name__, exc)
+        return None
 
     @classmethod
     def get_random_tasks(
@@ -383,7 +367,7 @@ class TaskRegistry:
         Return multiple generated tasks matching the requested filters.
         """
         tasks = []
-        exclude_ids = exclude_ids or []
+        exclude_ids = list(exclude_ids or [])
         attempts = 0
         max_attempts = count * 10
 
@@ -414,7 +398,7 @@ class TaskRegistry:
             attempts += 1
 
             category = available_categories[
-                len(tasks) % len(available_categories)
+                (attempts - 1) % len(available_categories)
             ]
 
             task = cls.get_random_task(
@@ -422,6 +406,7 @@ class TaskRegistry:
                 difficulty=difficulty,
                 skip_reboot=skip_reboot,
                 mode=mode,
+                exclude_ids=exclude_ids,
             )
 
             if task and task.id not in exclude_ids:
@@ -465,20 +450,21 @@ class TaskRegistry:
                 return []
 
         if disk_budget is None:
-            try:
-                from utils.helpers import (
-                    loop_device_capacity,
-                    get_spare_real_disks,
-                )
-
-                disk_budget = (
-                    loop_device_capacity()
-                    + len(get_spare_real_disks())
-                )
-            except Exception:
-                disk_budget = 0
-
-            disk_budget = max(disk_budget, 3)
+            from core import lab_machine
+            from core.execution_target import lab_target, use_execution_target, get_free_practice_disks
+            cfg = lab_machine.load_config() or {}
+            if cfg.get("host") and not cfg.get("adopted_from"):
+                try:
+                    with use_execution_target(lab_target(cfg["host"], cfg.get("user", "root"))):
+                        disk_budget = len(get_free_practice_disks(count=None))
+                except Exception:
+                    disk_budget = 0
+            else:
+                try:
+                    from utils.helpers import loop_device_capacity, get_spare_real_disks
+                    disk_budget = max(loop_device_capacity() + len(get_spare_real_disks()), 3)
+                except Exception:
+                    disk_budget = 0
 
         from config.exam_objectives import get_objectives
 
@@ -578,12 +564,18 @@ class TaskRegistry:
                     category=category,
                     difficulty="exam",
                     mode="exam",
+                    skip_reboot=True,
+                    exclude_ids=exclude_ids,
+                    max_disk_slots=disk_budget - disk_used,
                 )
 
                 if not task:
                     task = cls.get_random_task(
                         category=category,
                         mode="exam",
+                        skip_reboot=True,
+                        exclude_ids=exclude_ids,
+                        max_disk_slots=disk_budget - disk_used,
                     )
 
                 if not exam_eligible(task):
@@ -610,13 +602,19 @@ class TaskRegistry:
             if progressive:
                 task = cls.get_random_task(
                     category=random.choice(progressive_categories),
-                    difficulty="exam",
+                    difficulty=None,
                     mode="exam",
+                    skip_reboot=True,
+                    exclude_ids=exclude_ids,
+                    max_disk_slots=disk_budget - disk_used,
                 )
             else:
                 task = cls.get_random_task(
-                    difficulty="exam",
+                    difficulty=None,
                     mode="exam",
+                    skip_reboot=True,
+                    exclude_ids=exclude_ids,
+                    max_disk_slots=disk_budget - disk_used,
                 )
 
             if not exam_eligible(task):

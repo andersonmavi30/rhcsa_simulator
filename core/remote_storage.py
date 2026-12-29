@@ -6,9 +6,7 @@ VGs require manual review rather than a broad wipe.
 """
 import json
 
-from core.execution_target import (
-    lab_target, use_execution_target, verify_allocated_disk,
-)
+from core import execution_target
 
 SUFFIX = "__remote_storage"
 
@@ -17,7 +15,9 @@ def record_allocation(task):
     target = task.execution_target
     if not target.is_remote or not target.disk_identities:
         return
-    from tasks.troubleshooting import save_fault_state
+    from tasks.troubleshooting import save_fault_state, load_fault_state
+    if load_fault_state(task.id + SUFFIX):
+        raise RuntimeError("Previous allocation still requires cleanup; refusing to overwrite it")
     mount = getattr(task, "mount_point", None) or task.params.get("mount_point")
     save_fault_state(task.id + SUFFIX, {
         "restore_type": "remote_storage",
@@ -46,13 +46,13 @@ def cleanup_record(info):
     if (cfg.get("host"), cfg.get("user", "root")) != (info.get("host"), info.get("user")):
         return False, "VM2 registration changed; remote storage cleanup refused"
     if info.get("swap_file"):
-        return _cleanup_swap_file(lab_target(info["host"], info["user"]), info)
+        return _cleanup_swap_file(execution_target.lab_target(info["host"], info["user"]), info)
     disks = info.get("disks", {})
     if not isinstance(disks, dict) or not disks:
         return False, "No recorded disk identity"
-    target = lab_target(info["host"], info["user"], name=info["vm_id"])
+    target = execution_target.lab_target(info["host"], info["user"], name=info["vm_id"])
     target.disk_identities.update(disks)
-    with use_execution_target(target):
+    with execution_target.use_execution_target(target):
         try:
             return _cleanup(target, info)
         except (RuntimeError, ValueError, KeyError, TypeError) as exc:
@@ -71,7 +71,7 @@ def _cleanup(target, info):
         return result.stdout
 
     def guard():
-        if not all(verify_allocated_disk(disk) for disk in disks):
+        if not all(execution_target.verify_allocated_disk(disk) for disk in disks):
             raise RuntimeError("disk identity or authorization changed")
 
     def collect(node):
@@ -179,7 +179,7 @@ def prepare_task(task):
     if kind not in ("fs_mount_001", "fs_unmount_001", "part_resize", "part_delete"):
         return
     device = task.params.get("device") or getattr(task, "device", None)
-    if not verify_allocated_disk(device, blank=True):
+    if not execution_target.verify_allocated_disk(device, blank=True):
         raise RuntimeError("Cannot prepare an unverified practice disk")
 
     def run(command):

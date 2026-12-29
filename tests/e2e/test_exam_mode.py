@@ -171,3 +171,38 @@ class TestExamReport:
             session.start()
 
         assert len(session.tasks) == 3
+
+
+def test_configured_exam_replaces_failed_binding_with_unique_eligible_task(initialized_registry, monkeypatch):
+    """The original user report: 6 selected, one autofs binding unavailable."""
+    from tasks.base import SimpleTask
+    initial = [SimpleTask(f"candidate-{i}", "permissions", "exam", 8) for i in range(6)]
+    initial[-1].id = "autofs_home_001"
+    monkeypatch.setattr("core.lab_machine.load_config", lambda: {"host": "vm2.fixture.invalid"})
+    monkeypatch.setattr("core.nfs_server.load_config", lambda: {"host": "vm3.fixture.invalid"})
+    monkeypatch.setattr("core.execution_target.get_free_practice_disks", lambda **kw: [])
+    def record(task):
+        if task.id == "autofs_home_001":
+            raise RuntimeError("/etc/auto.home contains unrelated data")
+    monkeypatch.setattr("core.remote_network_storage.record_task", record)
+    monkeypatch.setattr("core.preflight.offer_task_packages", lambda *a, **k: None)
+    monkeypatch.setattr(ExamSession, "_sanity_check_tasks", lambda *_: None)
+    monkeypatch.setattr(ExamSession, "_reprovision_nfs", lambda *_: None)
+    session = ExamSession(task_count=6, timer_enabled=False)
+    with patch("core.exam.TaskRegistry.generate_exam", return_value=initial), patch("builtins.input", return_value="y"):
+        session.start()
+    assert session.start_time is not None
+    assert len(session.tasks) == len({t.id for t in session.tasks}) == 6
+    assert all(t.id != "autofs_home_001" and t.vm_id == "vm2" for t in session.tasks)
+    assert session.tasks[-1].disk_slots == 0
+    assert not session.tasks[-1].requires_reboot
+
+
+def test_exam_never_starts_or_grades_a_short_exam(initialized_registry, monkeypatch):
+    from tasks.base import SimpleTask
+    task = SimpleTask("candidate", "permissions", "exam", 8)
+    session = ExamSession(task_count=6, timer_enabled=False)
+    with patch("core.exam.TaskRegistry.generate_exam", return_value=[task]), patch("builtins.input", return_value="y"):
+        session.start()
+    assert not session.tasks
+    assert session.start_time is None and session.timer is None

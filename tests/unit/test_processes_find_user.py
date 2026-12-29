@@ -63,15 +63,25 @@ class TestValidateList:
         result = task.validate()
         assert result.passed is False
 
-    def test_passes_when_output_file_has_content(self, tmp_path):
+    def test_passes_when_output_file_lists_exact_processes(self, tmp_path):
         out = tmp_path / "list.txt"
         out.write_text("  PID TTY TIME CMD\n1234 ?  00:00:00 sleep\n")
         task = FindProcessByUserTask().generate(
             username="pracproc", action="list", output=str(out)
         )
-        result = task.validate()
+        task._process_fixture_ready = True
+        with patch("tasks.processes.execute_safe", return_value=_pgrep_result(["1234"])):
+            result = task.validate()
         assert result.passed is True
         assert result.score == task.points
+
+    def test_fails_when_output_file_has_unrelated_content(self, tmp_path):
+        out = tmp_path / "list.txt"
+        out.write_text("unrelated content")
+        task = FindProcessByUserTask().generate(username="pracproc", action="list", output=str(out))
+        task._process_fixture_ready = True
+        with patch("tasks.processes.execute_safe", return_value=_pgrep_result(["1234"])):
+            assert not task.validate().passed
 
 
 class TestValidateCount:

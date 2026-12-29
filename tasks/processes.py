@@ -431,7 +431,7 @@ class FindProcessByUserTask(BaseTask):
             return False, "Could not create practice process account"
         self._created_user = True
         for _ in range(3):
-            proc = _target_popen(['runuser', '-u', self.username, '--', 'sleep', '600'])
+            proc = _target_popen(['runuser', '-u', self.username, '--', 'sleep', '14400'])
             if hasattr(proc, 'success') and not proc.success:
                 return False, "Could not start practice processes"
         found = _target_run(['pgrep', '-u', self.username])
@@ -497,12 +497,26 @@ class FindProcessByUserTask(BaseTask):
                 try:
                     with target_fs.open_text(self.output_file, 'r') as f:
                         content = f.read().strip()
-                    if content:
+                    # Accept the documented ps -u listing or pgrep output.
+                    # Compare the PID column with live evidence (not just a
+                    # nonempty file). The fixture lasts longer than an exam.
+                    observed = execute_safe(["pgrep", "-u", self.username])
+                    expected = set(observed.stdout.split())
+                    rows = [line.split() for line in content.splitlines() if line.strip()]
+                    pid_index = 0
+                    if rows and "PID" in rows[0]:
+                        pid_index = rows.pop(0).index("PID")
+                    reported = {row[pid_index] for row in rows
+                                if len(row) > pid_index and row[pid_index].isdigit()}
+                    valid_rows = len(reported) == len(rows)
+                    if (self._process_fixture_ready and observed.success and expected
+                            and all(pid.isdigit() for pid in expected)
+                            and valid_rows and reported == expected):
                         checks.append(ValidationCheck(
                             name="output_has_content",
                             passed=True,
                             points=7,
-                            message="Output file contains the process listing"
+                            message="Output lists the correct process IDs"
                         ))
                         total_points += 7
                     else:
@@ -511,7 +525,7 @@ class FindProcessByUserTask(BaseTask):
                             passed=False,
                             points=0,
                             max_points=7,
-                            message="Output file is empty"
+                            message="Output does not match the user's current process IDs"
                         ))
                 except Exception as e:
                     checks.append(ValidationCheck(

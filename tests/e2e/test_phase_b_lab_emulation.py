@@ -140,9 +140,9 @@ if cmd == "python3":
     if args[-3] == "/etc/fstab":
         assert files["/etc/fstab"] == args[-2]
         files["/etc/fstab"] = args[-1]
-    elif args[-3] == "/etc/auto.master":
-        assert files["/etc/auto.master"] == args[-2]
-        files["/etc/auto.master"] = args[-1]
+    elif args[-3].startswith("/etc/auto."):
+        assert files[args[-3]] == args[-2]
+        files[args[-3]] = args[-1]
     else:
         assert files["/etc/fstab"] == args[-2]
         files["/etc/fstab"] = args[-1]
@@ -160,6 +160,9 @@ if cmd == "rm":
     finish()
 if cmd == "ls":
     point = args[-1]
+    if point == "/home/guests/user1" and "* -rw,sync vm3:/exports/rhcsa/guests/&" in files.get("/etc/auto.home", ""):
+        machine["nfs"][point] = "vm3:/exports/rhcsa/guests/user1"
+        finish("README.txt")
     if point == "/shares/docs" and "* -rw vm3:/exports/rhcsa/shared/&" in files.get("/etc/auto.shares", ""):
         machine["nfs"][point] = "vm3:/exports/rhcsa/shared/docs"
         finish("index.txt")
@@ -265,3 +268,48 @@ def test_autofs_subprocess_triggers_child_not_parent(tmp_path, monkeypatch):
     assert state["vm2"]["files"]["/etc/auto.master"] == "# original\n"
     assert "/etc/auto.shares" not in state["vm2"]["files"]
     assert not state["vm2"]["nfs"]
+
+def test_autofs_home_recovers_abandoned_exact_practice_map(tmp_path, monkeypatch):
+    from tasks.network_storage import AutofsHomeDirectoriesTask
+    from core.remote_network_storage import cleanup_task
+    path = _setup(tmp_path, monkeypatch)
+    task = AutofsHomeDirectoriesTask().generate(server="vm3", export="/exports/rhcsa/guests")
+    _edit_state(path, "/etc/auto.home", "* -rw,sync vm3:/exports/rhcsa/guests/&\n")
+    _edit_state(path, "/etc/auto.master", "# original\n/home/guests /etc/auto.home\n")
+    assert not task_env.setup_task(task, verbose=False).get("unavailable")
+    state = json.loads(path.read_text())
+    assert "/etc/auto.home" not in state["vm2"]["files"]
+    assert state["vm2"]["files"]["/etc/auto.master"] == "# original\n"
+    assert cleanup_task(task)[0]
+    assert state["vm3"] == json.loads(path.read_text())["vm3"]
+
+
+def test_autofs_home_preserves_empty_stock_map(tmp_path, monkeypatch):
+    from tasks.network_storage import AutofsHomeDirectoriesTask
+    from core.remote_network_storage import cleanup_task
+    path = _setup(tmp_path, monkeypatch)
+    baseline = "# Distribution map\n"
+    _edit_state(path, "/etc/auto.home", baseline)
+    task = AutofsHomeDirectoriesTask().generate(server="vm3", export="/exports/rhcsa/guests")
+    assert not task_env.setup_task(task, verbose=False).get("unavailable")
+    _edit_state(path, "/etc/auto.home", "* -rw,sync vm3:/exports/rhcsa/guests/&\n")
+    _edit_state(path, "/etc/auto.master", "# original\n/home/guests /etc/auto.home\n")
+    result = ValidationEngine().validate_task(task)
+    assert result.passed and result.score == task.points
+    assert cleanup_task(task)[0]
+    state = json.loads(path.read_text())
+    assert not state["vm2"]["nfs"]
+    assert state["vm2"]["files"]["/etc/auto.home"] == baseline
+    assert state["vm2"]["files"]["/etc/auto.master"] == "# original\n"
+
+
+def test_autofs_home_preserves_foreign_map(tmp_path, monkeypatch):
+    from tasks.network_storage import AutofsHomeDirectoriesTask
+    path = _setup(tmp_path, monkeypatch)
+    original = "* -rw other:/homes/&\n"
+    _edit_state(path, "/etc/auto.home", original)
+    task = AutofsHomeDirectoriesTask().generate(server="vm3", export="/exports/rhcsa/guests")
+    assert task_env.setup_task(task, verbose=False).get("unavailable")
+    state = json.loads(path.read_text())
+    assert state["vm2"]["files"]["/etc/auto.home"] == original
+    assert all("rm" not in script.split()[:1] for _, script in state["calls"])
