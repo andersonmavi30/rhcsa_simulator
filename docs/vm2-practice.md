@@ -17,7 +17,23 @@
 - **Services:** `sshd`, `NetworkManager`, `systemd` enabled and running
 - **SELinux:** `Enforcing`
 - **SSH access:** Public key from VM1 installed in `/root/.ssh/authorized_keys`
-- **Storage:** Optional spare disk (e.g. 1–2 GB) or simulator-managed loop devices
+- **Storage:** For remote storage tasks, attach disposable virtual disks (at least 500 MiB each; 1–2 GB recommended). VM2 disks must be explicitly authorized. Controller-local loop devices remain supported for standalone mode.
+
+## Authorize the VM2 disk pool from VM1
+
+After explicitly registering VM2 in Setup → 7, open **Setup → 8 (Authorize
+disposable practice disks on VM2)**. Select only virtual disks dedicated to
+the simulator and type `AUTHORIZE`. This stores stable `/dev/disk/by-id/`
+identifiers in `/var/lib/rhcsa-simulator/practice_devices.conf` on VM2. It does
+not format or wipe anything. A disk must be blank, writable, without child
+partitions, mounts or detected signatures; an unmounted disk is not necessarily
+empty. If no stable identifier is available, assign a unique disk serial in
+the hypervisor instead of guessing a device name.
+
+The displayed task uses the actual device resolved on VM2, not a VM1 loop name.
+The exam reserves distinct disks; an Extend VG scenario needs two. If an
+identity changes, no eligible disk exists, or the cleanup cannot verify
+ownership, the simulator stops rather than selecting a different disk.
 
 ## Verification from VM1
 

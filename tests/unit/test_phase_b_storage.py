@@ -182,3 +182,141 @@ def test_remote_cleanup_refuses_changed_identity_and_no_writes():
         ok, _ = cleanup_record(info)
     assert not ok
     assert all(c[0] in ("cat", "readlink") for c in fake.calls)
+
+
+def test_verified_reboot_rejects_old_boot_id_until_new_boot_is_ready():
+    import hashlib
+    from core.vm_reboot import VMRebootController
+    controller = VMRebootController(connect_timeout=1, boot_timeout=1, retry_interval=0, max_retries=3)
+    before = {"HOSTNAME": "vm2", "MACHINE_ID": "machine", "BOOT_ID": "first"}
+    old = dict(before, SYSTEM_STATE="running")
+    new = dict(old, BOOT_ID="second")
+    with patch("core.vm_reboot.lab_machine.load_config", return_value={"host": "vm2"}), \
+         patch.object(controller, "_reject_local_host"), \
+         patch.object(controller, "reboot_registered_vm") as reboot, \
+         patch("core.vm_reboot.lab_machine.read_values",
+               side_effect=[(True, before, ""), (True, old, ""), (True, new, "")]):
+        outcome = controller.reboot_verified_vm({"host": "vm2"})
+    assert outcome["boot_id"] == "second" and outcome["attempts"] == 2
+    assert outcome["fingerprint"] == hashlib.sha256(b"machine").hexdigest()
+    reboot.assert_called_once()
+
+
+def test_delete_user_transport_error_cannot_earn_credit_or_create_user():
+    from tasks.users_groups import DeleteUserTask
+    task = DeleteUserTask().generate(username="olduser", remove_home=True)
+    task.set_execution_target(et.lab_target("vm2"), "vm2")
+    with patch("core.lab_machine.run", return_value=(None, "timed out")) as remote:
+        assert not task.setup_environment()[0]
+        res = ValidationEngine().validate_task(task)
+        assert not res.passed and res.score == 0
+    assert not any("useradd" in call.args[0] for call in remote.call_args_list)
+
+
+def test_cleanup_refuses_vg_with_pv_on_unallocated_disk():
+    from core.remote_storage import cleanup_record
+    fake = DiskVM()
+    info = {"host": "vm2", "user": "root", "vm_id": "vm2",
+            "disks": {"/dev/nvme0n2": "/dev/disk/by-id/good"}, "mount": "/mnt/lab", "vg": "vg_lab"}
+    calls = []
+    def run(script, host=None, **kwargs):
+        args = shlex.split(script)
+        calls.append(args)
+        if args[0] == "lsblk":
+            return 0, json.dumps({"blockdevices": [
+                {"name": "/dev/nvme0n2", "type": "disk", "uuid": None, "mountpoints": [None]}]})
+        if args[0] == "pvs":
+            return 0, "/dev/nvme0n2|vg_lab\n/dev/vdb|vg_lab"
+        return fake.run(script, host=host, **kwargs)
+    with patch("core.lab_machine.load_config", return_value={"host": "vm2"}), \
+         patch("core.lab_machine.run", side_effect=run):
+        ok, msg = cleanup_record(info)
+    assert not ok and "outside the allocation" in msg
+    assert not any(c[0] in ("wipefs", "vgremove", "pvremove", "umount") for c in calls)
+
+
+def test_cleanup_success_only_allocated_disk():
+    from core.remote_storage import cleanup_record
+    fake = DiskVM()
+    info = {"host": "vm2", "user": "root", "vm_id": "vm2",
+            "disks": {"/dev/nvme0n2": "/dev/disk/by-id/good"}, "mount": "/mnt/lab", "vg": "vg_lab"}
+    calls = []
+    def run(script, host=None, **kwargs):
+        args = shlex.split(script)
+        calls.append(args)
+        if args[0] == "lsblk":
+            return 0, json.dumps({"blockdevices": [
+                {"name": "/dev/nvme0n2", "type": "disk", "uuid": None, "mountpoints": [None],
+                 "children": [{"name": "/dev/mapper/vg_lab-lv_lab", "type": "lvm", "uuid": "uuid-lab",
+                               "mountpoints": ["/mnt/lab"]}]}]})
+        if args[0] == "pvs":
+            return 0, "/dev/nvme0n2|vg_lab\n/dev/vdb|root"
+        if args == ["cat", "/etc/fstab"]:
+            return 0, "UUID=root / xfs defaults 0 0\nUUID=uuid-lab /mnt/lab xfs defaults 0 0\n"
+        if args[0] == "readlink" and args[-1].startswith("/dev/mapper/"):
+            return 0, "/dev/dm-7"
+        if args[0] in ("umount", "python3", "systemctl", "vgremove", "pvremove", "wipefs", "partprobe"):
+            return 0, ""
+        return fake.run(script, host=host, **kwargs)
+    with patch("core.lab_machine.load_config", return_value={"host": "vm2"}), \
+         patch("core.lab_machine.run", side_effect=run):
+        ok, msg = cleanup_record(info)
+    assert ok, msg
+    assert ["wipefs", "-a", "/dev/nvme0n2"] in calls
+    assert ["umount", "/mnt/lab"] in calls
+    edits = [c for c in calls if c[0] == "python3"]
+    assert len(edits) == 1 and edits[0][-1] == "UUID=root / xfs defaults 0 0\n"
+    assert not any("/dev/vdb" in c for c in calls)
+
+
+@pytest.mark.parametrize("actual_size,should_pass", [(256, True), (64, False)])
+def test_swap_partition_must_have_requested_size_and_exact_fstab(actual_size, should_pass):
+    from tasks.swap import CreateSwapPartitionTask
+    task = CreateSwapPartitionTask().generate(size_mb=256, loop_device="/dev/nvme0n2", device="/dev/nvme0n2p1")
+    task.set_execution_target(et.lab_target("vm2"), "vm2")
+    def fake(script, host=None, **kw):
+        assert host == "vm2"
+        args = shlex.split(script)
+        if args[0] == "swapon":
+            return 0, "/dev/nvme0n2p1 partition 256M 0B -2"
+        if args[0] == "blkid":
+            return 0, "/dev/nvme0n2p1" if "-U" in args else 'TYPE="swap"'
+        if args[0] == "lsblk":
+            return 0, str(actual_size * 1048576)
+        if args[0] == "cat":
+            return 0, "UUID=practice-swap none swap defaults 0 0"
+        raise AssertionError(args)
+    with patch("core.lab_machine.run", side_effect=fake):
+        res = ValidationEngine().validate_task(task)
+    assert res.passed is should_pass
+
+
+@pytest.mark.parametrize("blocks,expected", [(76800, True), (12800, False)])
+def test_resize_partition_grades_actual_filesystem_not_just_partition(blocks, expected):
+    from tasks.partitioning import ResizePartitionTask
+    task = ResizePartitionTask().generate(device="/dev/nvme0n2", part_num=1, new_size=300)
+    task.set_execution_target(et.lab_target("vm2"), "vm2")
+    def fake(script, host=None, **kw):
+        assert host == "vm2"
+        args = shlex.split(script)
+        if args[0] == "lsblk" and "NAME,TYPE" in args:
+            return 0, "nvme0n2 disk\nnvme0n2p1 part"
+        if args[0] == "lsblk":
+            return 0, f"nvme0n2p1 {300*1048576}"
+        if args[0] == "blkid":
+            return 0, "ext4"
+        if args[0] == "dumpe2fs":
+            return 0, f"Block count: {blocks}\nBlock size: 4096\n"
+        raise AssertionError(args)
+    with patch("core.lab_machine.run", side_effect=fake):
+        res = ValidationEngine().validate_task(task)
+    assert res.passed is expected
+
+
+def test_local_storage_denies_unauthorized_real_disk():
+    target = et.local_target()
+    with et.use_execution_target(target), \
+         patch("utils.disk_safety.is_owned_loop", return_value=False), \
+         patch("utils.helpers.get_practice_device_config", return_value={"mode": "real", "devices": ["/dev/vdb"]}), \
+         patch("utils.disk_safety.is_explicit_real_disk", return_value=False):
+        assert not et.verify_allocated_disk("/dev/vda", blank=True)

@@ -33,8 +33,10 @@ def _read_faults() -> dict:
     try:
         with open(FAULT_STATE_FILE) as f:
             data = json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError):
+    except FileNotFoundError:
         return {}
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("Active fault record is corrupt; inspect it before continuing") from exc
     if isinstance(data, dict) and 'faults' in data and isinstance(data['faults'], dict):
         return data['faults']
     # Legacy single-entry format: {'task_id':..., 'restore_info':...}
@@ -46,8 +48,17 @@ def _read_faults() -> dict:
 def _write_faults(faults: dict):
     if faults:
         os.makedirs(os.path.dirname(FAULT_STATE_FILE), exist_ok=True)
-        with open(FAULT_STATE_FILE, 'w') as f:
-            json.dump({'faults': faults}, f)
+        import tempfile
+        fd, path = tempfile.mkstemp(dir=os.path.dirname(FAULT_STATE_FILE), prefix=".faults-")
+        try:
+            with os.fdopen(fd, "w") as f:
+                json.dump({"faults": faults}, f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(path, FAULT_STATE_FILE)
+        finally:
+            if os.path.exists(path):
+                os.unlink(path)
     else:
         try:
             os.remove(FAULT_STATE_FILE)
@@ -191,6 +202,9 @@ def _dispatch_restore(task_id, info, msgs):
         vg = info.get('vg', 'vg_practice')
         lv = info.get('lv', 'lv_practice')
         pv = info.get('pv', '')
+        from core.execution_target import verify_allocated_disk
+        if not verify_allocated_disk(pv):
+            raise RuntimeError("Filesystem fault recovery requires authorized practice disk")
         mp = info.get('mp', '/mnt/practice_extend')
         _run(['umount', mp])
         _run(['lvremove', '-ff', f'/dev/{vg}/{lv}'])
@@ -200,6 +214,9 @@ def _dispatch_restore(task_id, info, msgs):
             _run(['pvremove', '-ff', '-y', pv])
         msgs.append(f"Cleaned up practice LVM ({vg}/{lv}) and {mp}")
     elif task_id == 'lvm_vg_extend_001':
+        from core.execution_target import verify_allocated_disk
+        if not all(verify_allocated_disk(info.get(key)) for key in ("base_dev", "new_dev")):
+            raise RuntimeError("VG fault recovery requires authorized practice disks")
         vg = info.get('vg', 'vg_practice')
         _run(['vgchange', '-an', vg])
         _run(['vgremove', '-ff', vg])

@@ -110,13 +110,17 @@ def setup_task(task, verbose=True):
         if hasattr(task, "resolve_target_resources"):
             with use_execution_target(target):
                 task.resolve_target_resources()
+                if hasattr(task, "check_local_storage_binding"):
+                    task.check_local_storage_binding()
                 if target.is_remote and target.disk_identities:
                     from core.remote_storage import record_allocation, prepare_task
                     record_allocation(task)
                     prepare_task(task)
         if target.is_remote:
             from core.remote_network_storage import record_task
+            from core.remote_storage import record_swap_file
             record_task(task)
+            record_swap_file(task)
         task._resource_bound = True
 
         logger.info(
@@ -271,12 +275,23 @@ def session_teardown(tasks, verbose=True):
 
     if verbose:
         print(fmt.dim("Restoring the machine to a clean state..."))
+    defer_reset = False
     for task in tasks or []:
+        if getattr(task, "_cleanup_deferred", False) is True:
+            defer_reset = True
+            print(fmt.warning("VM2 unavailable; recovery record preserved for the next session."))
+            continue
         target = getattr(task, "execution_target", None)
         if target is not None and target.is_remote and target.disk_identities:
             reset_after_task(task)
             continue
         if target is not None and target.is_remote:
+            if task.id == "swap_file_001":
+                from core.remote_storage import cleanup_task as cleanup_swap
+                result = cleanup_swap(task)
+                if not result[0]:
+                    print(fmt.warning(result[1]))
+                continue
             from core.remote_network_storage import TASK_IDS, cleanup_task
             if task.id in TASK_IDS:
                 result = cleanup_task(task)
@@ -305,4 +320,5 @@ def session_teardown(tasks, verbose=True):
                 logger.exception("Could not tear down task environment for %s", getattr(task, 'id', '?'))
     # Remove candidate-created artifacts (files, mounts, swap, units, …) and
     # reset practice disks so the box is back to a clean, vanilla state.
-    session_reset(verbose=False)
+    if not defer_reset:
+        session_reset(verbose=False)

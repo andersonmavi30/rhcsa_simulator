@@ -100,7 +100,12 @@ class CreateSwapPartitionTask(BaseTask):
 
         # Check 2: Partition is formatted as swap (4 pts)
         result = execute_safe(['blkid', self.device])
-        is_swap = result.success and 'TYPE="swap"' in result.stdout
+        size = execute_safe(["lsblk", "-bdn", "-o", "SIZE", self.device])
+        try:
+            size_matches = size.success and abs(int(size.stdout.strip()) / 1048576 - self.size_mb) <= self.size_mb * 0.1
+        except ValueError:
+            size_matches = False
+        is_swap = result.success and 'TYPE="swap"' in result.stdout and size_matches
         if is_swap:
             checks.append(ValidationCheck("swap_formatted", True, 4, f"{self.device} formatted as swap"))
             total_points += 4
@@ -117,7 +122,7 @@ class CreateSwapPartitionTask(BaseTask):
                 if not line or line.startswith('#'):
                     continue
                 parts = line.split()
-                if len(parts) >= 3 and parts[2] == 'swap':
+                if len(parts) >= 4 and parts[2] == 'swap' and 'noauto' not in parts[3].split(','):
                     if parts[0] == self.device:
                         fstab_ok = True
                     elif 'UUID=' in parts[0]:
@@ -184,7 +189,12 @@ class CreateSwapFileTask(BaseTask):
 
         # Check 1: File exists (2 pts)
         result = execute_safe(['test', '-f', self.swap_file])
-        if result.success:
+        size = execute_safe(["stat", "-c", "%s", self.swap_file])
+        try:
+            size_matches = size.success and abs(int(size.stdout.strip()) / 1048576 - self.size_mb) <= self.size_mb * 0.05
+        except ValueError:
+            size_matches = False
+        if result.success and size_matches:
             checks.append(ValidationCheck("file_exists", True, 2, f"{self.swap_file} exists"))
             total_points += 2
         else:
@@ -201,7 +211,7 @@ class CreateSwapFileTask(BaseTask):
 
         # Check 3: Swap active (3 pts)
         result = execute_safe(['swapon', '--show'])
-        if result.success and self.swap_file in result.stdout:
+        if result.success and any(line.split()[:1] == [self.swap_file] for line in result.stdout.splitlines()):
             checks.append(ValidationCheck("swap_active", True, 3, "Swap file is active"))
             total_points += 3
         else:
@@ -209,14 +219,17 @@ class CreateSwapFileTask(BaseTask):
 
         # Check 4: In fstab (3 pts)
         result = execute_safe(['cat', '/etc/fstab'])
-        fstab_ok = result.success and self.swap_file in result.stdout and 'swap' in result.stdout
+        fstab_ok = result.success and any(
+            len(fields) >= 4 and fields[0] == self.swap_file and fields[2] == "swap"
+            and "noauto" not in fields[3].split(",")
+            for fields in (line.split("#", 1)[0].split() for line in result.stdout.splitlines()))
         if fstab_ok:
             checks.append(ValidationCheck("fstab_entry", True, 3, "Swap file in /etc/fstab"))
             total_points += 3
         else:
             checks.append(ValidationCheck("fstab_entry", False, 0, "Swap file not in /etc/fstab", max_points=3))
 
-        passed = total_points >= (self.points * 0.7)
+        passed = all(check.passed for check in checks)
         return ValidationResult(self.id, passed, total_points, self.points, checks)
 
 
@@ -271,21 +284,24 @@ class SetSwappinessTask(BaseTask):
             checks.append(ValidationCheck("runtime_value", False, 0, f"Expected {self.swappiness}, got {actual}", max_points=4))
 
         # Check 2: Persistent config (4 pts)
+        import re
         persistent = False
         for conf_path in ['/etc/sysctl.d/', '/etc/sysctl.conf']:
-            if conf_path.endswith('/'):
-                result = execute_safe(['grep', '-r', f'vm.swappiness={self.swappiness}', conf_path])
-            else:
-                result = execute_safe(['grep', f'vm.swappiness={self.swappiness}', conf_path])
-            if result.success and result.stdout.strip():
-                persistent = True
-                break
-
+            args = ["grep", "-h", "-E"]
+            if conf_path.endswith("/"):
+                args.append("-r")
+            args.extend([r"^[[:space:]]*vm[.]swappiness[[:space:]]*=", conf_path])
+            result = execute_safe(args)
+            if result.success:
+                for line in result.stdout.splitlines():
+                    match = re.fullmatch(r"\s*vm\.swappiness\s*=\s*(\d+)\s*", line.split("#", 1)[0])
+                    if match:
+                        persistent = int(match.group(1)) == self.swappiness
         if persistent:
             checks.append(ValidationCheck("persistent_config", True, 4, "Swappiness configured persistently"))
             total_points += 4
         else:
             checks.append(ValidationCheck("persistent_config", False, 0, "Swappiness not in sysctl.d config", max_points=4))
 
-        passed = total_points >= (self.points * 0.7)
+        passed = bool(checks) and all(check.passed for check in checks)
         return ValidationResult(self.id, passed, total_points, self.points, checks)

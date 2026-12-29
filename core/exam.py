@@ -348,6 +348,8 @@ class ExamSession:
                 if hasattr(task, "resolve_target_resources"):
                     with use_execution_target(target):
                         task.resolve_target_resources()
+                        if hasattr(task, "check_local_storage_binding"):
+                            task.check_local_storage_binding()
                     if target.is_remote:
                         if target.disk_identities:
                             from core.remote_storage import record_allocation, prepare_task
@@ -357,7 +359,9 @@ class ExamSession:
                         target.reserved_disks.update(target.disk_identities)
                 if target.is_remote:
                     from core.remote_network_storage import record_task
+                    from core.remote_storage import record_swap_file
                     record_task(task)
+                    record_swap_file(task)
                 task._resource_bound = True
                 logger.info(
                     "execution target assigned: %s -> %s",
@@ -577,7 +581,7 @@ class ExamSession:
         )
         self.context.record_generated_task(
             task.id,
-            getattr(task, "params", {}),
+            task.recovery_parameters() if hasattr(task, "recovery_parameters") else getattr(task, "params", {}),
             vm_target=vm_id,
         )
         self.context.save_recovery_checkpoint()

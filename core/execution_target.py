@@ -175,7 +175,12 @@ def verify_allocated_disk(device, blank=False):
     """Verify stable authorization still refers to the allocated remote disk."""
     target = get_active_target()
     if target is None or not target.is_remote:
-        return True  # local disk policy is managed by utils.disk_safety
+        from utils import disk_safety, helpers
+        config = helpers.get_practice_device_config() or {}
+        configured = config.get("devices", [])
+        return bool(device and (disk_safety.is_owned_loop(device) or (
+            config.get("mode") == "real" and isinstance(configured, list)
+            and disk_safety.is_explicit_real_disk(device, configured))))
     stable = target.disk_identities.get(device)
     if not stable or stable not in _remote_disk_allowlist(target):
         return False
@@ -232,7 +237,7 @@ class ExecutionTarget:
             )
 
             if returncode is None:
-                returncode = 1
+                returncode = 255
 
             return ExecutionResult(
                 returncode=returncode,
@@ -344,7 +349,7 @@ class ExecutionTarget:
             )
 
             if returncode is None:
-                returncode = 1
+                returncode = 255
 
             return ExecutionResult(
                 returncode=returncode,

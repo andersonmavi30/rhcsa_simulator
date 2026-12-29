@@ -1,6 +1,6 @@
 # VM3 — Rescue / NFS Server Guide
 
-**VM3** is the auxiliary laboratory node dedicated to NFS exports and rescue/remote-service scenarios (`requires_nfs_server = True`, `execution_role = "rescue_vm"`, `vm_id = "vm3"`).
+**VM3** is the auxiliary laboratory node dedicated to NFS exports and rescue/remote-service scenarios (`execution_role = "rescue_vm"`, `vm_id = "vm3"` for explicitly auxiliary tasks). NFS client tasks require the server but execute on VM2..
 
 ## Role & Responsibilities
 

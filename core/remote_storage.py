@@ -45,6 +45,8 @@ def cleanup_record(info):
     cfg = lab_machine.load_config() or {}
     if (cfg.get("host"), cfg.get("user", "root")) != (info.get("host"), info.get("user")):
         return False, "VM2 registration changed; remote storage cleanup refused"
+    if info.get("swap_file"):
+        return _cleanup_swap_file(lab_target(info["host"], info["user"]), info)
     disks = info.get("disks", {})
     if not isinstance(disks, dict) or not disks:
         return False, "No recorded disk identity"
@@ -147,11 +149,9 @@ def _cleanup(target, info):
             guard()
             run(["swapoff", node["name"]] if point == "[SWAP]" else ["umount", point])
     if "".join(filtered) != fstab:
-        # Use a compare-and-write to avoid overwriting concurrent fstab edits.
-        script = ("import pathlib,sys; p=pathlib.Path('/etc/fstab'); "
-                  "old,new=sys.argv[1:]; "
-                  "assert p.read_text()==old, 'fstab changed'; p.write_text(new)")
-        run(["python3", "-c", script, fstab, "".join(filtered)])
+        from core.remote_file import replace_remote_file
+        if not replace_remote_file(target, "/etc/fstab", fstab, "".join(filtered)):
+            raise RuntimeError("fstab changed or could not be updated")
         run(["systemctl", "daemon-reload"])
     if any(group for _, group in local_pvs):
         guard()
@@ -205,3 +205,61 @@ def prepare_task(task):
     run(["udevadm", "settle"])
     if kind == "part_resize":
         run(["mkfs.ext4", partition_device(device, number)])
+
+
+SWAP_FILES = {"/swapfile", "/var/swap", "/swap.img"}
+
+
+def record_swap_file(task):
+    """Require a new practice swap file, never overwrite a live system swap."""
+    target = task.execution_target
+    if not target.is_remote or task.id != "swap_file_001":
+        return
+    path = task.swap_file
+    if path not in SWAP_FILES:
+        raise RuntimeError("Choose a supported disposable practice swap-file path")
+    q = target._shell_quote(path)
+    probe = target.run_script(f"if test -e {q} || test -L {q}; then echo present; else echo absent; fi")
+    swaps = target.run(["swapon", "--show", "--noheadings", "--output", "NAME"])
+    fstab = target.run(["cat", "/etc/fstab"])
+    if (not probe.success or probe.stdout.strip() != "absent"
+            or not swaps.success or path in swaps.stdout.splitlines()
+            or not fstab.success or any(line.split("#", 1)[0].split()[:1] == [path]
+                                       for line in fstab.stdout.splitlines())):
+        raise RuntimeError("Swap file path is not verified as disposable; do not overwrite it")
+    from tasks.troubleshooting import save_fault_state, load_fault_state
+    if load_fault_state(task.id + SUFFIX):
+        raise RuntimeError("Previous swap-file cleanup is pending")
+    save_fault_state(task.id + SUFFIX, {"task_id": task.id, "host": target.host,
+        "user": target.user, "vm_id": target.name, "swap_file": path})
+
+
+def _cleanup_swap_file(target, info):
+    path = info["swap_file"]
+    if path not in SWAP_FILES:
+        return False, "Unrecognized swap-file allocation"
+    q = target._shell_quote(path)
+    # No symlink, directory or multi-link file may be removed.
+    probe = target.run_script(f"if test -L {q}; then echo unsafe; elif test -f {q}; "
+                              f"then stat -c %h {q}; elif test -e {q}; then echo unsafe; else echo absent; fi")
+    swaps = target.run(["swapon", "--show", "--noheadings", "--output", "NAME"])
+    fstab = target.run(["cat", "/etc/fstab"])
+    if not (probe.success and probe.stdout.strip() in ("1", "absent")
+            and swaps.success and fstab.success):
+        return False, "Could not safely inspect practice swap file"
+    kept = []
+    for line in fstab.stdout.splitlines(keepends=True):
+        fields = line.split("#", 1)[0].split()
+        if fields[:1] == [path]:
+            if len(fields) < 4 or fields[2] != "swap":
+                return False, "Unexpected fstab reference to swap file"
+            continue
+        kept.append(line)
+    if path in swaps.stdout.splitlines() and not target.run(["swapoff", path]).success:
+        return False, "Could not deactivate practice swap"
+    from core.remote_file import replace_remote_file
+    if not replace_remote_file(target, "/etc/fstab", fstab.stdout, "".join(kept)):
+        return False, "Could not remove practice swap fstab entry"
+    if probe.stdout.strip() != "absent" and not target.run(["rm", "--", path]).success:
+        return False, "Could not remove practice swap file"
+    return True, "Cleaned practice swap file"

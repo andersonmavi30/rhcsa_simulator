@@ -96,7 +96,7 @@ SELinux).
     (Practice, Adaptive, Exam, Challenge, and Learn practice) and is the
     reboot target for persistence validation.
   - **VM 3 — Rescue/NFS (`rescue_vm` / `vm3`):** provides NFS exports and
-    auxiliary/rescue scenarios (`requires_nfs_server = True`).
+    auxiliary/rescue scenarios. NFS and autofs client tasks execute on VM2.
   - **Documentation index:**
     [VM1 Controller](docs/vm1-controller.md) ·
     [VM2 Practice](docs/vm2-practice.md) ·
@@ -109,7 +109,9 @@ SELinux).
     [Persistence](docs/persistence.md) ·
     [Task Routing Matrix](docs/task-routing-matrix.md) ·
     [Troubleshooting](docs/troubleshooting.md) ·
-    [Three-VM Topology](docs/three-vm-lab.md)
+    [Three-VM Topology](docs/three-vm-lab.md) ·
+    [Phase B validation checklist](docs/phase-b-validation.md)
+- **Remote storage:** on VM1, Setup → 8 authorizes only blank disposable VM2 disks by stable ID. See [VM2 Practice](docs/vm2-practice.md).
 - **Snapshot first:** take a VM snapshot before a session so you can revert.
 - **SELinux:** leave it **Enforcing** for realistic SELinux tasks.
 - **Networking:** any NAT/bridged setup; only needed if you want the optional

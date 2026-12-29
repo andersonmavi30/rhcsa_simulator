@@ -171,7 +171,8 @@ def build_state(tasks, remaining_seconds=None):
         task_id = getattr(task, 'id', '') or ''
         m = marks_for(task_id)
         description = getattr(task, 'description', '') or ''
-        if getattr(task, "disk_slots", 0) and not getattr(task, "_resource_bound", False):
+        if (getattr(task, "disk_slots", 0) and not getattr(task, "_resource_bound", False)
+                and not isinstance(getattr(task, "_resource_error", None), str)):
             from core import lab_machine
             if lab_machine.get_host():
                 description = "Disk assignment pending; wait for task preparation on VM2."

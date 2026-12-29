@@ -42,6 +42,10 @@ def record_task(task):
     export = task.home_export if home else task.nfs_export
     source = f"{task.nfs_server}:{export}"
     map_path = "/etc/auto.home" if home else (f"/etc/{task.map_name}" if auto else None)
+    if map_path:
+        import re
+        if not re.fullmatch(r"/etc/auto\.[A-Za-z0-9_-]+", map_path):
+            raise RuntimeError("Invalid practice automount map path")
     master_key = "/-" if auto and not home and task.map_type == "direct" else mount
     if _mounts(target, mount):
         raise RuntimeError(f"{mount} already mounted. Clean the previous lab task before continuing.")
@@ -67,10 +71,9 @@ def record_task(task):
 
 
 def _replace(target, path, old, new):
-    if old != new:
-        script = ("import pathlib,sys; p=pathlib.Path(sys.argv[1]); "
-                  "assert p.read_text()==sys.argv[2], 'file changed'; p.write_text(sys.argv[3])")
-        _read(target, ["python3", "-c", script, path, old, new])
+    from core.remote_file import replace_remote_file
+    if not replace_remote_file(target, path, old, new):
+        raise RuntimeError(f"Could not safely replace {path}")
 
 
 def cleanup_record(info):

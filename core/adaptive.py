@@ -300,7 +300,7 @@ class AdaptiveMode:
         )
         self.context.record_generated_task(
             task.id,
-            getattr(task, "params", {}),
+            task.recovery_parameters() if hasattr(task, "recovery_parameters") else getattr(task, "params", {}),
             vm_target=vm_id,
         )
         self.context.save_recovery_checkpoint()

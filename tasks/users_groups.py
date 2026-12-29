@@ -861,6 +861,8 @@ class DeleteUserTask(BaseTask):
             self._setup_created_user = False
             return False, f"user {self.username} already exists"
 
+        if result.returncode != 1 or "no such user" not in result.stderr.lower():
+            return False, "Could not establish whether the target user exists"
         result = self.execute_command(["useradd", "-m", self.username])
         if result.returncode != 0:
             return False, result.stderr.strip() or "could not create user"
@@ -882,7 +884,7 @@ class DeleteUserTask(BaseTask):
 
         # Check 1: user must NOT exist (3 pts)
         result = self.safe_command(["id", self.username])
-        if not result.success:
+        if result.returncode == 1 and "no such user" in result.stderr.lower():
             checks.append(ValidationCheck("user_deleted", True, 3,
                           f"User '{self.username}' has been deleted"))
             total += 3
@@ -893,7 +895,8 @@ class DeleteUserTask(BaseTask):
         # Check 2: home directory status (2 pts)
         home_check = execute_safe(["stat", f"/home/{self.username}"])
         if self.remove_home:
-            if not home_check.success:
+            if home_check.returncode == 1 and any(
+                    phrase in home_check.stderr.lower() for phrase in ("no such file", "missing")):
                 checks.append(ValidationCheck("home_removed", True, 2,
                               "Home directory has been removed"))
                 total += 2
@@ -910,7 +913,7 @@ class DeleteUserTask(BaseTask):
                               "Home directory was removed (should have been kept)",
                               max_points=2))
 
-        passed = total >= (self.points * 0.7)
+        passed = all(check.passed for check in checks)
         return ValidationResult(self.id, passed, total, self.points, checks)
 
 

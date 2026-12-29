@@ -55,7 +55,14 @@ def _scratch_setup(task, device, vg, lv=None, lv_mb=150, fstype=None, pe_mib=Non
 def _scratch_teardown(task, vg, device):
     """Tear down a scratch VG/device created by _scratch_setup."""
     from core.execution_target import run_compat as _target_run
-    from tasks.troubleshooting import clear_fault_state
+    from tasks.troubleshooting import clear_fault_state, load_fault_state
+    from core.execution_target import verify_allocated_disk
+    state = load_fault_state(task.id)
+    if not state:
+        return False, "No recorded scratch LVM setup"
+    info = state["restore_info"]
+    if info.get("dev") != device or info.get("vg") != vg or not verify_allocated_disk(device):
+        return False, "Scratch LVM cleanup refused: recorded device does not match authorization"
     if vg:
         _target_run(['lvremove', '-ff', vg], capture_output=True)
         _target_run(['vgchange', '-an', vg], capture_output=True)
@@ -178,7 +185,7 @@ class VerifyLVExistsTask(BaseTask):
                           f"VG does not use the assigned disk {self.device}",
                           max_points=2))
 
-        passed = total_points >= (self.points * 0.7)
+        passed = bool(checks) and all(check.passed for check in checks)
         return ValidationResult(self.id, passed, total_points, self.points, checks)
 
 
@@ -253,7 +260,7 @@ class CreatePVTask(BaseTask):
         else:
             checks.append(ValidationCheck("pv_exists", False, 0, f"Physical volume not found on {self.device}", max_points=6))
 
-        passed = total_points >= (self.points * 0.8)
+        passed = bool(checks) and all(check.passed for check in checks)
         return ValidationResult(self.id, passed, total_points, self.points, checks)
 
 
@@ -321,7 +328,7 @@ class CreateVGTask(BaseTask):
         else:
             checks.append(ValidationCheck("vg_exists", False, 0, f"Volume group '{self.vg_name}' not found", max_points=8))
 
-        passed = total_points >= (self.points * 0.8)
+        passed = bool(checks) and all(check.passed for check in checks)
         return ValidationResult(self.id, passed, total_points, self.points, checks)
 
 
@@ -422,7 +429,7 @@ class CreateLVTask(BaseTask):
         else:
             checks.append(ValidationCheck("lv_exists", False, 0, f"Logical volume not found", max_points=5))
 
-        passed = total_points >= (self.points * 0.7)
+        passed = bool(checks) and all(check.passed for check in checks)
         return ValidationResult(self.id, passed, total_points, self.points, checks)
 
 
@@ -536,7 +543,7 @@ class ExtendLVTask(BaseTask):
         else:
             checks.append(ValidationCheck("lv_exists", False, 0, f"LV not found", max_points=4))
 
-        passed = total_points >= (self.points * 0.6)
+        passed = bool(checks) and all(check.passed for check in checks)
         return ValidationResult(self.id, passed, total_points, self.points, checks)
 
 
@@ -925,10 +932,15 @@ class ExtendVGTask(BaseTask):
         from tasks.troubleshooting import load_fault_state, clear_fault_state
 
         state = load_fault_state(self.id)
-        info = state.get('restore_info', {}) if state else {}
-        vg = info.get('vg', self.vg_name)
-        base_dev = info.get('base_dev', self.base_device)
-        new_dev = info.get('new_dev', self.new_device)
+        if not state:
+            return False, "No recorded VG setup"
+        info = state['restore_info']
+        vg = info['vg']
+        base_dev = info['base_dev']
+        new_dev = info['new_dev']
+        from core.execution_target import verify_allocated_disk
+        if not all(verify_allocated_disk(d) for d in (base_dev, new_dev)):
+            return False, "VG cleanup refused: unverified practice disk"
 
         # Remove any LVs first
         _target_run(['lvremove', '-ff', vg], capture_output=True)
@@ -962,7 +974,7 @@ class ExtendVGTask(BaseTask):
         else:
             checks.append(ValidationCheck("pv_in_vg", False, 0, f"Device not part of {self.vg_name}", max_points=6))
 
-        passed = total_points >= (self.points * 0.7)
+        passed = bool(checks) and all(check.passed for check in checks)
         return ValidationResult(self.id, passed, total_points, self.points, checks)
 
 
@@ -1031,13 +1043,14 @@ class RemoveLVTask(BaseTask):
         total_points = 0
 
         # Check: LV should NOT exist
-        if not validate_lv_exists(self.vg_name, self.lv_name):
+        remaining = execute_safe(["lvs", "--noheadings", "-o", "lv_name", self.vg_name])
+        if remaining.success and self.lv_name not in remaining.stdout.split():
             checks.append(ValidationCheck("lv_removed", True, 8, f"Logical volume successfully removed"))
             total_points += 8
         else:
             checks.append(ValidationCheck("lv_removed", False, 0, f"Logical volume still exists", max_points=8))
 
-        passed = total_points >= (self.points * 0.8)
+        passed = bool(checks) and all(check.passed for check in checks)
         return ValidationResult(self.id, passed, total_points, self.points, checks)
 
 
@@ -1124,5 +1137,5 @@ class ReduceLVTask(BaseTask):
         else:
             checks.append(ValidationCheck("lv_exists", False, 0, f"LV not found", max_points=5))
 
-        passed = total_points >= (self.points * 0.7)
+        passed = bool(checks) and all(check.passed for check in checks)
         return ValidationResult(self.id, passed, total_points, self.points, checks)

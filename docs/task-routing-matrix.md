@@ -7,13 +7,13 @@ Every task executes its full lifecycle against a single assigned
 | --- | --- | --- |
 | `controller` | `vm1` | Simulator controller only (never modified by practice tasks) |
 | `practice_vm` | `vm2` | All normal RHCSA tasks (setup, fault injection, validation, post-reboot validation, restore, teardown) |
-| `rescue_vm` | `vm3` | NFS server and rescue/remote-service tasks (`requires_nfs_server = True`) |
+| `rescue_vm` | `vm3` | NFS server provisioning and explicitly auxiliary/rescue tasks |
 
 ## Resolution Order (`target_for_task`)
 
 1. If `task.execution_role == "controller"` -> local target (`vm1`).
-2. If `task.execution_role == "rescue_vm"` or `task.requires_nfs_server` is true -> configured NFS host (`vm3`), or local (`vm1`) only when `nfs_server` config explicitly sets `"local": true`.
-3. If `lab_machine` config defines a `host` -> SSH target (`vm2`).
+2. If `task.execution_role == "rescue_vm"` (or a legacy task has no explicit role and requires an NFS server) -> configured NFS host (`vm3`), or local (`vm1`) only when `nfs_server` config explicitly sets `"local": true`.
+3. NFS/autofs client tasks explicitly use `practice_vm`; `requires_nfs_server` gates availability, not client execution. If `lab_machine` config defines a `host` -> SSH target (`vm2`).
 4. Fallback when no remote VM is configured -> local target (`vm1`).
 
 ## Lifecycle Guarantees
@@ -33,12 +33,12 @@ Every task executes its full lifecycle against a single assigned
 | `learn` | `PracticeSession._run_practice_task()` -> `task_env.setup_task()` | Same `ExecutionTarget` | `task_env.session_teardown()` |
 | `practice` | `task_env.setup_task()` before `_start_context_task()` | `vm_id` recorded in `start_task`, `baselines`, and `persistence_contract` | `task_env.session_teardown()` |
 | `adaptive` | `task_env.setup_task()` per task | Fresh target per task (no leak) | `task_env.session_teardown()` |
-| `exam` | `ExamSession._assign_execution_targets()` before setup/faults | Bound via `use_execution_target()` | Global restore on exit |
+| `exam` | `ExamSession._assign_execution_targets()` before setup/faults | Bound via `use_execution_target()` | Keeps exam state for review; recorded cleanup on next session |
 | `challenge` | Inherits `PracticeSession._run_practice_task()` | Isolated from official Exam/Study Tracker | `task_env.session_teardown()` |
 
 ## Category → Tasks → Target Matrix (Generated from `TaskRegistry`)
 
-26 categories, 204 registered tasks (`vm2` for practice, `vm3` for NFS/rescue, `vm1` fallback only when unconfigured):
+26 categories, 204 registered tasks (`vm2` for practice including NFS clients, `vm3` for NFS server/rescue, `vm1` fallback only when unconfigured):
 
 | Category | Tasks | Default Target(s) | Persistent | Requires Reboot | Disk Tasks |
 | --- | ---: | --- | ---: | ---: | ---: |
@@ -51,7 +51,7 @@ Every task executes its full lifecycle against a single assigned
 | `flatpak` | 5 | `vm2` | 1 | 0 | 0 |
 | `journalctl` | 4 | `vm2` | 1 | 0 | 0 |
 | `lvm` | 10 | `vm2` | 9 | 0 | 10 |
-| `network_storage` | 4 | `vm3` | 3 | 0 | 0 |
+| `network_storage` | 4 | `vm2` | 3 | 0 | 0 |
 | `networking` | 15 | `vm2` | 10 | 0 | 0 |
 | `packages` | 8 | `vm2` | 0 | 0 | 0 |
 | `partitioning` | 5 | `vm2` | 1 | 0 | 5 |

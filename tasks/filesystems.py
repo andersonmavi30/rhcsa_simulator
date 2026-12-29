@@ -94,7 +94,7 @@ class CreateFilesystemTask(BaseTask):
                 message=f"Filesystem type is {actual}, expected {self.fstype}"
             ))
 
-        passed = total_points >= (self.points * 0.8)
+        passed = bool(checks) and all(check.passed for check in checks)
         return ValidationResult(self.id, passed, total_points, self.points, checks)
 
 
@@ -186,7 +186,7 @@ class MountFilesystemTask(BaseTask):
                 message=f"Filesystem not mounted at {self.mount_point}"
             ))
 
-        passed = total_points >= (self.points * 0.6)
+        passed = bool(checks) and all(check.passed for check in checks)
         return ValidationResult(self.id, passed, total_points, self.points, checks)
 
 
@@ -438,7 +438,7 @@ class ConfigureSwapTask(BaseTask):
                 message=f"Swap not configured in /etc/fstab"
             ))
 
-        passed = total_points >= (self.points * 0.7)
+        passed = bool(checks) and all(check.passed for check in checks)
         return ValidationResult(self.id, passed, total_points, self.points, checks)
 
 
@@ -564,11 +564,13 @@ class ExtendFilesystemTask(BaseTask):
         from tasks.troubleshooting import load_fault_state, clear_fault_state
 
         state = load_fault_state(self.id)
-        info = state.get('restore_info', {}) if state else {}
-        vg = info.get('vg', self.vg_name)
-        lv = info.get('lv', self.lv_name)
-        pv = info.get('pv', self.pv_dev)
-        mp = info.get('mp', self.mount_point)
+        if not state:
+            return False, "No recorded filesystem-extension setup"
+        info = state['restore_info']
+        vg, lv, pv, mp = (info[k] for k in ('vg', 'lv', 'pv', 'mp'))
+        from core.execution_target import verify_allocated_disk
+        if not verify_allocated_disk(pv):
+            return False, "Filesystem cleanup refused: unverified practice disk"
 
         _target_run(['umount', mp], capture_output=True)
         _target_run(['lvremove', '-ff', f'/dev/{vg}/{lv}'], capture_output=True)
@@ -793,7 +795,7 @@ class CreateSwapFileTask(BaseTask):
                 message=f"Not in /etc/fstab"
             ))
 
-        passed = total_points >= (self.points * 0.7)
+        passed = bool(checks) and all(check.passed for check in checks)
         return ValidationResult(self.id, passed, total_points, self.points, checks)
 
 
@@ -848,10 +850,11 @@ class UnmountFilesystemTask(BaseTask):
         checks = []
         total_points = 0
 
-        mounts = get_mounted_devices()
-        is_mounted = any(m['mount_point'] == self.mount_point for m in mounts)
+        observed = execute_safe(["findmnt", "-rn", "-M", self.mount_point])
+        is_mounted = observed.success
+        verified_absent = observed.returncode == 1
 
-        if not is_mounted:
+        if verified_absent:
             checks.append(ValidationCheck(
                 name="unmounted",
                 passed=True,
@@ -870,7 +873,7 @@ class UnmountFilesystemTask(BaseTask):
 
         # A nonexistent/unmounted point must not count as a successful
         # unmount operation.
-        passed = self._was_mounted_before and not is_mounted
+        passed = self._was_mounted_before and verified_absent
         return ValidationResult(self.id, passed, total_points, self.points, checks)
 
 
@@ -959,5 +962,5 @@ class CreateVFATFilesystemTask(BaseTask):
                 message=f"No filesystem mounted at {self.mount_point}"
             ))
 
-        passed = total_points >= (self.points * 0.8)
+        passed = bool(checks) and all(check.passed for check in checks)
         return ValidationResult(self.id, passed, total_points, self.points, checks)

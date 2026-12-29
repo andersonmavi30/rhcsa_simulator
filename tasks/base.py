@@ -177,6 +177,39 @@ class BaseTask(ABC):
         self.hints = [replace(hint) for hint in self.hints]
         return self
 
+    def check_local_storage_binding(self):
+        """Never show or operate on an unapproved local real block device."""
+        if self.execution_target.is_remote or not self.disk_slots:
+            return
+        from core.execution_target import verify_allocated_disk
+        if hasattr(self, "base_device"):
+            devices = [self.base_device, self.new_device]
+        elif hasattr(self, "pv_devices"):
+            devices = self.pv_devices
+        elif hasattr(self, "loop_device"):
+            devices = [self.loop_device]
+        elif hasattr(self, "pv_dev"):
+            devices = [self.pv_dev]
+        else:
+            devices = [self.params.get("device") or getattr(self, "device", None)]
+        if not devices or not all(verify_allocated_disk(device) for device in devices):
+            raise RuntimeError("No authorized local practice disk. Configure lab disks in Setup first.")
+
+    def recovery_parameters(self):
+        """Checkpoint the actual assigned storage/NFS resources, not VM1 placeholders."""
+        params = dict(self.params)
+        if self.category in ("lvm", "filesystems", "partitioning", "swap", "network_storage"):
+            for key in ("device", "pv_dev", "pv_devices", "base_device", "new_device",
+                        "loop_device", "vg_name", "lv_name", "lv_size_mb", "size_mb",
+                        "expected_size_mb", "fstype", "mount_point", "options", "swap_file",
+                        "nfs_server", "nfs_export", "home_export", "autofs_mount", "map_name", "map_type",
+                        "pe_mib", "extents", "swappiness"):
+                value = getattr(self, key, None)
+                if value is not None:
+                    params[key] = value
+            params["disk_identities"] = dict(self.execution_target.disk_identities)
+        return params
+
     def generate(self, **params):
         """Generate task with randomized parameters. Returns self."""
         pass

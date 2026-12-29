@@ -287,7 +287,7 @@ class PracticeSession:
         )
         self.context.record_generated_task(
             task.id,
-            getattr(task, "params", {}),
+            task.recovery_parameters() if hasattr(task, "recovery_parameters") else getattr(task, "params", {}),
             vm_target=vm_id,
         )
         self.context.save_recovery_checkpoint()
@@ -314,6 +314,7 @@ class PracticeSession:
         attempt = 1
         db = get_results_db()
         final_result = None
+        persistence_passed = None
 
         # Change the system for this task before the candidate works on it.
         fmt.clear_screen()
@@ -415,6 +416,49 @@ class PracticeSession:
                 ),
             )
             final_result = result
+            persistence_passed = None
+            target = getattr(task, "execution_target", None)
+            if (result.passed and getattr(task, "requires_persistence", False)
+                    and target is not None and target.is_remote is True
+                    and task.vm_id == "vm2" and self.context.mode == "practice"
+                    and not self.skip_reboot):
+                if confirm_action(f"Reboot registered practice VM2 ({target.host}) to verify persistence?",
+                                  default=False):
+                    from core.vm_reboot import VMRebootController, VMRebootError
+                    from core.reboot_engine import get_reboot_engine
+                    from core.execution_target import use_execution_target
+                    engine = get_reboot_engine()
+                    with use_execution_target(target):
+                        boot_ok, blockers = engine._check_boot_critical()
+                    strict_fstab = target.safe_command(["findmnt", "--verify", "--tab-file", "/etc/fstab"])
+                    if not boot_ok or not strict_fstab.success:
+                        print(fmt.error("Reboot refused: " + "; ".join(blockers or ["fstab verification failed"])))
+                        persistence_passed = False
+                    else:
+                        ready = False
+                        try:
+                            VMRebootController().reboot_verified_vm(
+                                {"host": target.host, "user": target.user}, context=self.context)
+                            ready = True
+                        except VMRebootError as exc:
+                            print(fmt.error(str(exc)))
+                        post = engine.validate_post_reboot(
+                            task, result, self.context.baselines.get(task.id), vm_ready=ready)
+                        persistence_passed = post.passed
+                        self.context.record_validation(result, reboot_result=post)
+                        self.context.record_partial_result(task.id, post)
+                        self.context.save_recovery_checkpoint()
+                        print(fmt.info(post.message))
+                        if not ready:
+                            # Preserve the record and stop before touching the unreachable VM.
+                            task._cleanup_deferred = True
+                            raise StopIteration
+                    if persistence_passed is False:
+                        from core.validator import ValidationResult, ValidationCheck
+                        result = ValidationResult(result.task_id, False, result.score, result.max_score,
+                            result.checks + [ValidationCheck("post_reboot", False, 0,
+                                "Persistence not verified after a real reboot")])
+                        final_result = result
 
             self.context.record_attempt(
                 passed=result.passed,
@@ -470,6 +514,7 @@ class PracticeSession:
                 score=result.score,
                 max_score=result.max_score,
                 passed=result.passed,
+                persistence_passed=persistence_passed,
                 mode=self.context.mode,
             )
 
@@ -551,6 +596,7 @@ class PracticeSession:
                 passed=final_result.passed,
                 score=final_result.score,
                 max_score=final_result.max_score,
+                persistence_passed=persistence_passed,
             )
 
         # Per-task system changes are NOT reverted here — everything is undone

@@ -1134,6 +1134,11 @@ def get_practice_device():
     Returns:
         str: Device path or None if none available
     """
+    from core import lab_machine
+    config = lab_machine.load_config() or {}
+    if config.get("host") and not config.get("adopted_from") and not device_allocation_active():
+        return None  # VM2 resolves the actual disk before displaying the task
+
     # During exam generation an allocator hands out a *distinct* device per
     # consuming task so two disk tasks never collide on the same disk.
     if device_allocation_active():

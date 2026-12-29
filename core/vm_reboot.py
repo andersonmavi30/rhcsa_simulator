@@ -141,6 +141,7 @@ class VMRebootController:
         target,
         expected_hostname=None,
         expected_fingerprint=None,
+        previous_boot_id=None,
     ):
         """Wait for SSH and validate the expected laboratory VM identity."""
         started = time.monotonic()
@@ -163,6 +164,7 @@ class VMRebootController:
                 """
                 printf 'HOSTNAME=%s\n' "$(timeout 5 hostname -f 2>/dev/null || hostname)"
                 printf 'MACHINE_ID=%s\n' "$(cat /etc/machine-id 2>/dev/null)"
+                printf 'BOOT_ID=%s\n' "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
                 printf 'SYSTEM_STATE=%s\n' "$(timeout 5 systemctl is-system-running 2>/dev/null)"
                 """,
                 host=host,
@@ -226,6 +228,9 @@ class VMRebootController:
                     "states": states,
                 }
 
+            boot_id = values.get("BOOT_ID", "")
+            if previous_boot_id and (not boot_id or boot_id == previous_boot_id):
+                continue
             if system_state not in {
                 "running",
                 "degraded",
@@ -242,6 +247,7 @@ class VMRebootController:
                 "hostname": hostname,
                 "fingerprint": fingerprint,
                 "system_state": system_state,
+                "boot_id": boot_id,
                 "attempts": attempts,
                 "duration_seconds": round(
                     time.monotonic() - started,
@@ -282,7 +288,7 @@ class VMRebootController:
             timeout=self.connect_timeout,
         )
 
-        if return_code not in (0, None):
+        if return_code not in (0, None, 255):
             raise VMRebootError(
                 f"Remote reboot command failed: {output.strip()}"
             )
@@ -315,3 +321,26 @@ class VMRebootController:
             f"{user}@{host} "
             f"(timeout={self.boot_timeout}s, retries={attempts})"
         )
+
+    def reboot_verified_vm(self, target, context=None):
+        """Reboot only registered VM2; require changed boot ID and same machine."""
+        host, user = self._registered_target(target)
+        if (lab_machine.load_config() or {}).get("adopted_from"):
+            raise VMRebootError("Explicitly register VM2; refusing to reboot an adopted NFS server")
+        self._reject_local_host(host)
+        ok, values, _ = lab_machine.read_values(
+            """
+            printf 'HOSTNAME=%s\n' "$(hostname -f 2>/dev/null || hostname)"
+            printf 'MACHINE_ID=%s\n' "$(cat /etc/machine-id)"
+            printf 'BOOT_ID=%s\n' "$(cat /proc/sys/kernel/random/boot_id)"
+            """, host=host, user=user, timeout=self.connect_timeout)
+        if not ok or not all(values.get(key) for key in ("HOSTNAME", "MACHINE_ID", "BOOT_ID")):
+            raise VMRebootError("Cannot verify VM2 identity and initial boot ID")
+        self.reboot_registered_vm(target, context=context)
+        result = self.wait_for_vm_ready(
+            target, expected_hostname=values["HOSTNAME"],
+            expected_fingerprint=hashlib.sha256(values["MACHINE_ID"].encode()).hexdigest(),
+            previous_boot_id=values["BOOT_ID"])
+        if not result["success"]:
+            raise VMRebootError(result.get("error", "VM2 did not complete a verified reboot"))
+        return result

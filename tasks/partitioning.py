@@ -175,7 +175,7 @@ class CreateMBRPartitionTask(BaseTask):
         else:
             checks.append(ValidationCheck("partition_size", False, 0, "Could not query block devices", max_points=3))
 
-        passed = total >= (self.points * 0.6)
+        passed = bool(checks) and all(check.passed for check in checks)
         return ValidationResult(self.id, passed, total, self.points, checks)
 
 
@@ -270,7 +270,7 @@ class CreateGPTPartitionTask(BaseTask):
         else:
             checks.append(ValidationCheck("partition_size", False, 0, "lsblk failed", max_points=3))
 
-        passed = total >= (self.points * 0.6)
+        passed = bool(checks) and all(check.passed for check in checks)
         return ValidationResult(self.id, passed, total, self.points, checks)
 
 
@@ -348,26 +348,44 @@ class ResizePartitionTask(BaseTask):
                     try:
                         actual_mb = int(cols[1]) / (1024 * 1024)
                         tolerance = new_size * 0.10
-                        if actual_mb >= new_size - tolerance:
+                        if abs(actual_mb - new_size) <= tolerance:
                             checks.append(ValidationCheck("partition_resized", True, 6, f"Partition is ~{int(actual_mb)} MiB (target {new_size} MiB)"))
                             total += 6
                         else:
-                            checks.append(ValidationCheck("partition_resized", False, 0, f"Partition is {int(actual_mb)} MiB, expected >= ~{new_size} MiB", max_points=6))
+                            checks.append(ValidationCheck("partition_resized", False, 0, f"Partition is {int(actual_mb)} MiB, expected ~{new_size} MiB", max_points=6))
                     except (ValueError, IndexError):
                         checks.append(ValidationCheck("partition_resized", False, 0, "Could not parse size", max_points=6))
                     break
+            else:
+                checks.append(ValidationCheck("partition_resized", False, 0, "Partition size not reported", max_points=6))
         else:
             checks.append(ValidationCheck("partition_resized", False, 0, "Could not query size", max_points=6))
 
         # Check 3: Filesystem still intact  (4 pts)
         res3 = execute_safe(["blkid", "-o", "value", "-s", "TYPE", part_dev])
-        if res3.success and res3.stdout.strip():
-            checks.append(ValidationCheck("fs_intact", True, 4, f"Filesystem ({res3.stdout.strip()}) intact on partition"))
+        filesystem_mb = None
+        if res3.success and res3.stdout.strip() == "ext4":
+            details = execute_safe(["dumpe2fs", "-h", part_dev])
+            if details.success:
+                data = dict(line.split(":", 1) for line in details.stdout.splitlines() if ":" in line)
+                try:
+                    filesystem_mb = int(data["Block count"]) * int(data["Block size"]) / 1048576
+                except (KeyError, ValueError):
+                    pass
+        elif res3.success and res3.stdout.strip() == "xfs":
+            import re
+            details = execute_safe(["xfs_info", part_dev])
+            if details.success:
+                match = re.search(r"^data\s*=.*?bsize=(\d+)\s+blocks=(\d+)", details.stdout, re.M)
+                if match:
+                    filesystem_mb = int(match.group(1)) * int(match.group(2)) / 1048576
+        if filesystem_mb is not None and abs(filesystem_mb - new_size) <= new_size * 0.10:
+            checks.append(ValidationCheck("fs_intact", True, 4, "Filesystem resized to the requested capacity"))
             total += 4
         else:
-            checks.append(ValidationCheck("fs_intact", False, 0, "No filesystem detected on partition", max_points=4))
+            checks.append(ValidationCheck("fs_intact", False, 0, "Filesystem size not verified after resize", max_points=4))
 
-        passed = total >= (self.points * 0.6)
+        passed = bool(checks) and all(check.passed for check in checks)
         return ValidationResult(self.id, passed, total, self.points, checks)
 
 
@@ -434,13 +452,13 @@ class DeletePartitionTask(BaseTask):
 
         # Check 2: Not mounted  (2 pts)
         res2 = execute_safe(["findmnt", "-rn", "-o", "SOURCE", part_dev])
-        if not res2.success or not res2.stdout.strip():
+        if res2.returncode == 1:
             checks.append(ValidationCheck("not_mounted", True, 2, f"{part_dev} is not mounted"))
             total += 2
         else:
             checks.append(ValidationCheck("not_mounted", False, 0, f"{part_dev} is still mounted", max_points=2))
 
-        passed = total >= (self.points * 0.6)
+        passed = bool(checks) and all(check.passed for check in checks)
         return ValidationResult(self.id, passed, total, self.points, checks)
 
 

@@ -25,7 +25,7 @@ def _nfs_config():
 
 def _nfs_source(mount_point):
     """(source, fstype) for an exact mountpoint via findmnt, else (None, None)."""
-    res = execute_safe(['findmnt', '-rn', '-M', mount_point, '-o', 'SOURCE,FSTYPE,OPTIONS'])
+    res = execute_safe(['findmnt', '-rn', '-M', mount_point, '-t', 'nfs,nfs4', '-o', 'SOURCE,FSTYPE,OPTIONS'])
     if res.success and res.stdout.strip():
         parts = res.stdout.split()
         if len(parts) == 3:
