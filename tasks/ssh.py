@@ -675,25 +675,52 @@ class SCPFromRemoteTask(BaseTask):
         return self
 
     def validate(self):
-        import os
         checks = []
         total_points = 0
 
-        if os.path.exists(self.local_dest):
-            checks.append(ValidationCheck("file_retrieved", True, 6, f"File retrieved to {self.local_dest}"))
-            total_points += 6
-        else:
-            checks.append(ValidationCheck("file_retrieved", False, 0, f"No file at {self.local_dest}", max_points=6))
-            return ValidationResult(self.id, False, total_points, self.points, checks)
+        # Validate the destination on the active execution target.
+        result = execute_safe(
+            ["test", "-s", self.local_dest]
+        )
 
-        try:
-            if os.path.getsize(self.local_dest) > 0:
-                checks.append(ValidationCheck("file_valid", True, 4, "Retrieved file has content"))
-                total_points += 4
-            else:
-                checks.append(ValidationCheck("file_valid", False, 0, "Retrieved file is empty", max_points=4))
-        except Exception as e:
-            checks.append(ValidationCheck("file_valid", False, 0, f"Could not stat: {e}", max_points=4))
+        if result.success:
+            checks.append(ValidationCheck(
+                "file_retrieved",
+                True,
+                6,
+                f"File retrieved to {self.local_dest}",
+            ))
+            total_points += 6
+
+            checks.append(ValidationCheck(
+                "file_valid",
+                True,
+                4,
+                "Retrieved file has content",
+            ))
+            total_points += 4
+        else:
+            checks.append(ValidationCheck(
+                "file_retrieved",
+                False,
+                0,
+                f"No file at {self.local_dest}",
+                max_points=6,
+            ))
+
+            checks.append(ValidationCheck(
+                "file_valid",
+                False,
+                0,
+                "Retrieved file is empty or unavailable",
+                max_points=4,
+            ))
 
         passed = total_points >= (self.points * 0.7)
-        return ValidationResult(self.id, passed, total_points, self.points, checks)
+        return ValidationResult(
+            self.id,
+            passed,
+            total_points,
+            self.points,
+            checks,
+        )

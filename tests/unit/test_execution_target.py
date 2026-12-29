@@ -878,3 +878,44 @@ def test_secure_sshd_validates_effective_config_remotely(
 
     mock_target_local_run.assert_not_called()
     mock_executor_local_run.assert_not_called()
+
+
+@patch("validators.safe_executor.subprocess.run")
+@patch("core.execution_target.subprocess.run")
+@patch("core.lab_machine.run")
+def test_scp_from_remote_validates_destination_remotely(
+    mock_lab_run,
+    mock_target_local_run,
+    mock_executor_local_run,
+):
+    from core.validator import ValidationEngine
+    from tasks.ssh import SCPFromRemoteTask
+
+    task = SCPFromRemoteTask()
+    task.local_dest = "/tmp/retrieved_file.txt"
+    task.set_execution_target(lab_target("10.10.30.17", name="vm2"), vm_id="vm2")
+
+    # Remote file exists and is non-empty
+    mock_lab_run.return_value = (0, "")
+    res = ValidationEngine().validate_task(task)
+    by_name = {c.name: c for c in res.checks}
+    assert by_name["file_retrieved"].passed is True
+    assert by_name["file_retrieved"].points == 6
+    assert by_name["file_valid"].passed is True
+    assert by_name["file_valid"].points == 4
+    assert res.passed is True
+    assert res.score == 10
+    import shlex
+    assert shlex.split(mock_lab_run.call_args[0][0]) == ["test", "-s", "/tmp/retrieved_file.txt"]
+
+    # Remote file is missing or empty
+    mock_lab_run.return_value = (1, "")
+    fail_res = ValidationEngine().validate_task(task)
+    fail_by_name = {c.name: c for c in fail_res.checks}
+    assert fail_by_name["file_retrieved"].passed is False
+    assert fail_by_name["file_valid"].passed is False
+    assert fail_res.passed is False
+    assert fail_res.score == 0
+
+    mock_target_local_run.assert_not_called()
+    mock_executor_local_run.assert_not_called()
