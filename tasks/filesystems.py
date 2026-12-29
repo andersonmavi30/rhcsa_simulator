@@ -717,37 +717,40 @@ class CreateSwapFileTask(BaseTask):
     def validate(self):
         checks = []
         total_points = 0
-        import os
-        import stat
 
         # Check 1: Swap file exists (3 points)
-        if os.path.exists(self.swap_file):
+        if execute_safe(['test', '-f', self.swap_file]).success:
             checks.append(ValidationCheck(
                 name="file_exists",
                 passed=True,
                 points=3,
-                message=f"Swap file exists"
+                message="Swap file exists"
             ))
             total_points += 3
 
             # Check 2: Correct permissions (2 points)
-            file_stat = os.stat(self.swap_file)
-            perms = stat.S_IMODE(file_stat.st_mode)
+            stat_result = execute_safe(['stat', '-c', '%a', self.swap_file])
+            raw_perms = stat_result.stdout.strip() if stat_result.success else ""
+            try:
+                perms = int(raw_perms, 8)
+            except ValueError:
+                perms = None
             if perms == 0o600:
                 checks.append(ValidationCheck(
                     name="permissions_correct",
                     passed=True,
                     points=2,
-                    message=f"Permissions are 600"
+                    message="Permissions are 600"
                 ))
                 total_points += 2
             else:
+                perm_display = oct(perms) if perms is not None else (raw_perms or "unknown")
                 checks.append(ValidationCheck(
                     name="permissions_correct",
                     passed=False,
                     points=0,
                     max_points=2,
-                    message=f"Permissions are {oct(perms)}, expected 0o600"
+                    message=f"Permissions are {perm_display}, expected 0o600"
                 ))
         else:
             checks.append(ValidationCheck(
