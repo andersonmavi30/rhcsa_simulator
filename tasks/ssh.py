@@ -416,17 +416,26 @@ class SecureSSHDTask(BaseTask):
         checks = []
         total_points = 0
 
-        sshd_config = '/etc/ssh/sshd_config'
+        effective_config = execute_safe(['sshd', '-T'])
+        effective_lines = (
+            effective_config.stdout.lower().splitlines()
+            if effective_config.success
+            else []
+        )
 
-        # Check 1: Root login disabled (6 points if required)
+        # Check 1: Root login disabled (6 points)
         if self.disable_root:
-            result = execute_safe(['grep', '-i', '^PermitRootLogin', sshd_config])
-            if result.success and 'no' in result.stdout.lower():
+            root_login_disabled = any(
+                line.strip() == 'permitrootlogin no'
+                for line in effective_lines
+            )
+
+            if root_login_disabled:
                 checks.append(ValidationCheck(
                     name="root_disabled",
                     passed=True,
                     points=6,
-                    message="Root login is disabled"
+                    message="Root login is disabled",
                 ))
                 total_points += 6
             else:
@@ -435,20 +444,24 @@ class SecureSSHDTask(BaseTask):
                     passed=False,
                     points=0,
                     max_points=6,
-                    message="Root login is not disabled"
+                    message="Root login is not disabled",
                 ))
         else:
-            total_points += 6  # Skip this check
+            total_points += 6
 
-        # Check 2: Password auth disabled (4 points if required)
+        # Check 2: Password authentication disabled (4 points)
         if self.disable_password:
-            result = execute_safe(['grep', '-i', '^PasswordAuthentication', sshd_config])
-            if result.success and 'no' in result.stdout.lower():
+            password_disabled = any(
+                line.strip() == 'passwordauthentication no'
+                for line in effective_lines
+            )
+
+            if password_disabled:
                 checks.append(ValidationCheck(
                     name="password_disabled",
                     passed=True,
                     points=4,
-                    message="Password authentication disabled"
+                    message="Password authentication disabled",
                 ))
                 total_points += 4
             else:
@@ -457,10 +470,10 @@ class SecureSSHDTask(BaseTask):
                     passed=False,
                     points=0,
                     max_points=4,
-                    message="Password authentication still enabled"
+                    message="Password authentication still enabled",
                 ))
         else:
-            total_points += 4  # Skip this check
+            total_points += 4
 
         # Check 3: SSHD running (2 points)
         result = execute_safe(['systemctl', 'is-active', 'sshd'])

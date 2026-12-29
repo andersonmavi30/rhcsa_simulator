@@ -442,11 +442,11 @@ class SafeCommandExecutor:
                     "bash is only allowed with -n (syntax check) option"
                 )
 
-        # Ensure sshd is only used to test config, never to start/reload the daemon
+        # Ensure sshd is only used to inspect/test config, never to start/reload the daemon
         elif base_cmd == 'sshd':
-            if '-t' not in command:
+            if '-t' not in command and '-T' not in command:
                 raise SecurityError(
-                    "sshd is only allowed with -t (test configuration) option"
+                    "sshd is only allowed with -t (test configuration) or -T (dump effective configuration)"
                 )
 
         # Ensure sudo is only used to list privileges, never to run a command

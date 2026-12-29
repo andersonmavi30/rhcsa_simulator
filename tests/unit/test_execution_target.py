@@ -834,3 +834,47 @@ def test_lvm_and_swap_resolve_target_resources_on_remote_vm(mock_lab_run):
     assert "/dev/nvme0n3" in ext_vg.description
     assert swap_task.loop_device == "/dev/nvme0n2"
     assert swap_task.device == "/dev/nvme0n2p1"
+
+
+@patch("validators.safe_executor.subprocess.run")
+@patch("core.execution_target.subprocess.run")
+@patch("core.lab_machine.run")
+def test_secure_sshd_validates_effective_config_remotely(
+    mock_lab_run,
+    mock_target_local_run,
+    mock_executor_local_run,
+):
+    from core.validator import ValidationEngine
+    from tasks.ssh import SecureSSHDTask
+
+    task = SecureSSHDTask()
+    task.disable_root = True
+    task.disable_password = True
+    task.set_execution_target(lab_target("10.10.30.17", name="vm2"), vm_id="vm2")
+
+    # Effective config with both disabled
+    mock_lab_run.side_effect = [
+        (0, "port 22\npermitrootlogin no\npasswordauthentication no\n"),
+        (0, "active"),
+    ]
+    res = ValidationEngine().validate_task(task)
+    by_name = {c.name: c for c in res.checks}
+    assert by_name["root_disabled"].passed is True
+    assert by_name["root_disabled"].points == 6
+    assert by_name["password_disabled"].passed is True
+    assert by_name["password_disabled"].points == 4
+    assert res.passed is True
+    assert res.score == 12
+
+    # Effective config with both enabled
+    mock_lab_run.side_effect = [
+        (0, "permitrootlogin yes\npasswordauthentication yes\n"),
+        (0, "active"),
+    ]
+    fail_res = ValidationEngine().validate_task(task)
+    fail_by_name = {c.name: c for c in fail_res.checks}
+    assert fail_by_name["root_disabled"].passed is False
+    assert fail_by_name["password_disabled"].passed is False
+
+    mock_target_local_run.assert_not_called()
+    mock_executor_local_run.assert_not_called()
