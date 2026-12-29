@@ -81,3 +81,28 @@ def test_persistence_transport_error_overrides_false_positive():
     with patch("core.lab_machine.run", return_value=(255, "SSH lost")):
         result = PostRebootValidator().validate(task, SimpleNamespace(passed=True, score=5))
     assert result.status == "vm_unavailable" and not result.passed
+
+
+def test_baseos_appstream_repolist_accepts_nonzero_with_stdout():
+    from tasks.repos import ConfigureBaseOSAppStreamTask
+
+    task = ConfigureBaseOSAppStreamTask().generate(
+        baseos_repo_id="local-baseos",
+        appstream_repo_id="local-appstream",
+        baseos_url="file:///mnt/iso/BaseOS",
+        appstream_url="file:///mnt/iso/AppStream",
+    )
+    repolist_out = (
+        "repo id          repo name\n"
+        "local-baseos     Local BaseOS\n"
+        "local-appstream  Local AppStream\n"
+    )
+    res = grade(task, {("dnf", "repolist"): (1, repolist_out)})
+    by_name = {c.name: c for c in res.checks}
+    assert by_name["repos_visible"].passed is True
+    assert by_name["repos_visible"].points == 3
+
+    empty_res = grade(task, {("dnf", "repolist"): (1, "")})
+    empty_by_name = {c.name: c for c in empty_res.checks}
+    assert empty_by_name["repos_visible"].passed is False
+    assert empty_by_name["repos_visible"].points == 0
