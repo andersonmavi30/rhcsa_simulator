@@ -106,3 +106,21 @@ Live acceptance: run `--practice ssh --no-gui` in VM1, carry out each
 exercise in VM2 (localhost in the SCP prompts refers to VM2), and verify its
 score. Confirm wrong content is rejected and VM1 remains connected before
 closing the SSH portion of Phase B.
+
+### NetworkManager connection creation (`net_create_conn_001`)
+
+Before presenting this exercise, the simulator must successfully list
+`NAME,UUID,TYPE,DEVICE,ACTIVE` on the selected practice target. An existing
+profile with the proposed practice name makes the exercise unavailable,
+including an inactive profile. Cleanup refuses to run without a valid
+snapshot. It identifies a new dummy profile by UUID, never by name alone,
+checks each mutation, and reactivates only previously active profiles that
+are no longer active, by UUID and original device. Cleanup failures are
+reported rather than counted as successful. This is a profile lifecycle
+snapshot, not a backup of all NetworkManager settings.
+
+On the physical RHEL lab, check that the original management connection
+remains active and that the task's newly created dummy profile disappears
+after practice teardown. Do not take the management connection down to test
+recovery. The automated regression models the remote NetworkManager command
+contract; it does not execute NetworkManager or prove live connectivity.

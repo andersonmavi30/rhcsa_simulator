@@ -422,6 +422,10 @@ class ExamSession:
                     from core.remote_storage import record_swap_file
                     record_task(task)
                     record_swap_file(task)
+                if getattr(task, "requires_network_restore", False) is True:
+                    from core.task_env import prepare_network_state
+                    with use_execution_target(target):
+                        prepare_network_state(task)
                 task._resource_bound = True
                 task._environment_prepared = True
                 logger.info(
