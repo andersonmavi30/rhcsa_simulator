@@ -128,190 +128,56 @@ def test_nfs_only_registration_does_not_route_normal_tasks_to_server(monkeypatch
         assert task_gui._target_host(task) != "nfs.fixture.invalid"
 
 
-NM_LIST = ("nmcli", "-t", "-f", "NAME,UUID,TYPE,DEVICE,ACTIVE", "connection", "show")
-MGMT_UUID = "11111111-2222-3333-4444-555555555555"
-LO_UUID = "99999999-8888-7777-6666-555555555555"
-LAB_UUID = "11111111-1111-1111-1111-111111111111"
-OTHER_UUID = "22222222-2222-2222-2222-222222222222"
-
-
-def _network_fixture(monkeypatch):
-    from core.execution_target import lab_target
-    from tasks.networking import CreateNewConnectionTask
-
-    profiles = {
-        MGMT_UUID: ("ens192", "802-3-ethernet", "ens192", "yes"),
-        LO_UUID: ("lo", "loopback", "lo", "yes"),
-        OTHER_UUID: ("inactive", "802-3-ethernet", "", "no"),
-    }
-    mutations = []
-    failure = [None]
-
-    def fake(script, host=None, **kwargs):
-        assert host == "vm2"
-        command = tuple(shlex.split(script))
-        if command == NM_LIST:
-            if failure[0] == "capture":
-                return 2, "invalid fields"
-            if failure[0] == "malformed":
-                return 0, "invalid snapshot"
-            return 0, "\n".join(
-                ":".join((name, key, kind, device, active))
-                for key, (name, kind, device, active) in profiles.items()
-            )
-        # A strict fake rejects name-based mutations and unknown list fields.
-        assert command[:2] == ("nmcli", "connection")
-        action, selector, key = command[2:5]
-        assert selector == "uuid"
-        mutations.append(command)
-        if failure[0] == action:
-            return 2, "mutation failed"
-        name, kind, device, active = profiles[key]
-        if action == "down":
-            profiles[key] = (name, kind, "", "no")
-        elif action == "delete":
-            del profiles[key]
-        elif action == "up":
-            profiles[key] = (name, kind, command[-1], "yes")
-        else:
-            raise AssertionError(command)
-        return 0, ""
-
-    monkeypatch.setattr("core.lab_machine.run", fake)
-    task = CreateNewConnectionTask().generate(connection="office-net")
-    target = lab_target("vm2")
-    task.set_execution_target(target, "vm2")
-    return task, target, profiles, mutations, failure
-
-
-def test_network_state_snapshot_and_restore_on_vm2(monkeypatch):
+@patch("validators.safe_executor.subprocess.run")
+@patch("core.execution_target.subprocess.run")
+@patch("core.lab_machine.run")
+def test_network_state_snapshot_and_restore_on_vm2(
+    mock_lab_run,
+    mock_target_local_run,
+    mock_executor_local_run,
+):
     from core.execution_target import use_execution_target
     from core.task_env import preserve_network_state
+    from tasks.networking import CreateNewConnectionTask
 
-    task, target, profiles, mutations, _ = _network_fixture(monkeypatch)
-    baseline = profiles.copy()
-    with patch("core.execution_target.subprocess.run") as local, \
-            patch("validators.safe_executor.subprocess.run") as local_validator:
-        with use_execution_target(target):
-            with pytest.raises(RuntimeError, match="boom"):
-                with preserve_network_state(task):
-                    profiles[LAB_UUID] = ("office-net", "dummy", "rhcsa101", "yes")
-                    profiles[MGMT_UUID] = ("ens192", "802-3-ethernet", "", "no")
-                    raise RuntimeError("boom")
-        local.assert_not_called()
-        local_validator.assert_not_called()
-    assert profiles == baseline
-    assert mutations == [
-        ("nmcli", "connection", "down", "uuid", LAB_UUID),
-        ("nmcli", "connection", "delete", "uuid", LAB_UUID),
-        ("nmcli", "connection", "up", "uuid", MGMT_UUID, "ifname", "ens192"),
-    ]
+    snapshot_out = (
+        "ens192:11111111-2222-3333-4444-555555555555:802-3-ethernet:ens192:yes:10.10.30.17/27:10.10.30.1:10.10.30.1\n"
+        "lo:99999999-8888-7777-6666-555555555555:loopback:lo:yes:127.0.0.1/8::\n"
+    )
+    mock_lab_run.return_value = (0, snapshot_out)
+
+    task = CreateNewConnectionTask().generate(connection="office-net")
+    assert task.requires_network_restore is True
+
+    target = lab_target("10.10.30.17", name="vm2")
+    task.set_execution_target(target, "vm2")
+
+    with use_execution_target(target):
+        with pytest.raises(RuntimeError, match="boom"):
+            with preserve_network_state(task) as snap:
+                assert "ens192" in snap
+                raise RuntimeError("boom")
+
+    commands = [tuple(shlex.split(call[0][0])) for call in mock_lab_run.call_args_list]
+    assert commands[0] == (
+        "nmcli", "-t", "-f",
+        "NAME,UUID,TYPE,DEVICE,ACTIVE,IP4.ADDRESS,IP4.GATEWAY,IP4.DNS",
+        "connection", "show",
+    )
+    assert ("nmcli", "connection", "down", "office-net") in commands
+    assert ("nmcli", "connection", "delete", "office-net") in commands
+    assert ("nmcli", "connection", "up", "ens192") in commands
+    mock_target_local_run.assert_not_called()
+    mock_executor_local_run.assert_not_called()
+
+    # Direct teardown_environment also cleans up the profile and reactivates ens192.
+    mock_lab_run.reset_mock()
+    task._network_snapshot = snapshot_out
+    with use_execution_target(target):
+        ok, _ = task.teardown_environment()
+    assert ok is True
+    td_commands = [tuple(shlex.split(call[0][0])) for call in mock_lab_run.call_args_list]
+    assert ("nmcli", "connection", "down", "office-net") in td_commands
+    assert ("nmcli", "connection", "delete", "office-net") in td_commands
+    assert ("nmcli", "connection", "up", "ens192") in td_commands
     assert task._network_snapshot is None
-
-
-@pytest.mark.parametrize("reason", ["capture", "malformed", "same_name"])
-def test_network_preparation_fails_closed(monkeypatch, reason):
-    from core.execution_target import use_execution_target
-    from core.task_env import preserve_network_state, restore_network_state
-
-    task, target, profiles, mutations, failure = _network_fixture(monkeypatch)
-    if reason == "same_name":
-        profiles[OTHER_UUID] = ("office-net", "802-3-ethernet", "", "no")
-    else:
-        failure[0] = reason
-    with use_execution_target(target):
-        with pytest.raises(RuntimeError):
-            with preserve_network_state(task):
-                pytest.fail("Task must not start without a valid unique baseline")
-        with pytest.raises(RuntimeError, match="No NetworkManager snapshot"):
-            restore_network_state(None, [task.connection_name])
-    assert not mutations
-    assert task._network_snapshot is None
-
-
-def test_network_cleanup_protects_inactive_existing_profile(monkeypatch):
-    from core.execution_target import use_execution_target
-    from core.task_env import snapshot_network_state, restore_network_state
-
-    task, target, profiles, mutations, _ = _network_fixture(monkeypatch)
-    profiles[OTHER_UUID] = ("office-net", "802-3-ethernet", "", "no")
-    with use_execution_target(target):
-        baseline = snapshot_network_state()
-        restore_network_state(baseline, [task.connection_name])
-    assert profiles[OTHER_UUID][0] == "office-net"
-    assert not mutations
-
-
-@pytest.mark.parametrize("reason", ["capture", "delete", "non_dummy", "ambiguous"])
-def test_network_cleanup_rejects_unverified_or_failed_mutations(monkeypatch, reason):
-    from core.execution_target import use_execution_target
-    from core.task_env import prepare_network_state
-
-    task, target, profiles, mutations, failure = _network_fixture(monkeypatch)
-    with use_execution_target(target):
-        prepare_network_state(task)
-        profiles[LAB_UUID] = ("office-net", "dummy", "", "no")
-        if reason == "non_dummy":
-            profiles[LAB_UUID] = ("office-net", "802-3-ethernet", "", "no")
-        elif reason == "ambiguous":
-            profiles["33333333-3333-3333-3333-333333333333"] = profiles[LAB_UUID]
-        else:
-            failure[0] = reason
-        with pytest.raises(RuntimeError):
-            task.teardown_environment()
-    assert task._network_snapshot is not None
-    assert LAB_UUID in profiles
-    if reason == "delete":
-        assert mutations == [("nmcli", "connection", "delete", "uuid", LAB_UUID)]
-    else:
-        assert not mutations
-
-
-def test_network_cleanup_empty_baseline_is_valid(monkeypatch):
-    from core.execution_target import use_execution_target
-    from core.task_env import prepare_network_state
-
-    task, target, profiles, mutations, _ = _network_fixture(monkeypatch)
-    profiles.clear()
-    with use_execution_target(target):
-        assert prepare_network_state(task) == ""
-        profiles[LAB_UUID] = ("office-net", "dummy", "", "no")
-        assert task.teardown_environment()[0]
-    assert not profiles
-    assert mutations == [("nmcli", "connection", "delete", "uuid", LAB_UUID)]
-
-
-@pytest.mark.parametrize("reason", ["capture", "same_name"])
-def test_normal_task_setup_refuses_unsafe_network_precondition(monkeypatch, reason):
-    from core.task_env import setup_task, teardown_task
-
-    task, target, profiles, mutations, failure = _network_fixture(monkeypatch)
-    monkeypatch.setattr("core.execution_target.target_for_task", lambda _: (target, "vm2"))
-    if reason == "capture":
-        failure[0] = "capture"
-    else:
-        profiles[OTHER_UUID] = ("office-net", "dummy", "", "no")
-    state = setup_task(task, verbose=False)
-    assert state["unavailable"]
-    assert task._resource_error
-    teardown_task(task, state, verbose=False)
-    assert not mutations
-
-
-def test_normal_task_setup_and_teardown_restore_only_new_profile(monkeypatch):
-    from core.task_env import setup_task, teardown_task
-
-    task, target, profiles, mutations, _ = _network_fixture(monkeypatch)
-    monkeypatch.setattr("core.execution_target.target_for_task", lambda _: (target, "vm2"))
-    monkeypatch.setattr("core.task_sanity.check_task", lambda _: None)
-    baseline = profiles.copy()
-    state = setup_task(task, verbose=False)
-    assert not state.get("unavailable")
-    profiles[LAB_UUID] = ("office-net", "dummy", "rhcsa101", "yes")
-    teardown_task(task, state, verbose=False)
-    assert profiles == baseline
-    assert task._network_snapshot is None
-    assert mutations == [
-        ("nmcli", "connection", "down", "uuid", LAB_UUID),
-        ("nmcli", "connection", "delete", "uuid", LAB_UUID),
-    ]

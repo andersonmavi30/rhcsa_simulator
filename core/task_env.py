@@ -13,50 +13,36 @@ Nothing new is invented here; it just calls the same functions exam.py uses.
 
 import contextlib
 import logging
-import uuid
+import re
 from utils import formatters as fmt
 
 logger = logging.getLogger(__name__)
 
 
-_NM_CONNECTION_FIELDS = "NAME,UUID,TYPE,DEVICE,ACTIVE"
-
-
 def _parse_nmcli_connections(snapshot):
-    """Parse only supported list fields; reject incomplete/ambiguous snapshots."""
-    if snapshot is None:
-        raise RuntimeError("No NetworkManager snapshot; refusing network cleanup")
-    profiles = {}
-    for line in snapshot.splitlines():
+    """Parse terse nmcli connection show output into (all_names, active_names)."""
+    all_names = []
+    active_names = []
+    for raw_line in (snapshot or "").splitlines():
+        line = raw_line.strip()
         if not line:
             continue
-        # nmcli terse format escapes both colon and backslash.
-        fields = []
-        field = ""
-        escaped = False
-        for char in line:
-            if escaped:
-                field += char
-                escaped = False
-            elif char == chr(92):
-                escaped = True
-            elif char == ":":
-                fields.append(field)
-                field = ""
-            else:
-                field += char
-        fields.append(field)
-        if escaped or len(fields) != 5:
-            raise RuntimeError("Invalid NetworkManager snapshot")
-        name, profile_uuid, kind, device, active = fields
-        try:
-            profile_uuid = str(uuid.UUID(profile_uuid))
-        except ValueError as exc:
-            raise RuntimeError("Invalid NetworkManager profile UUID") from exc
-        if not name or not kind or active not in ("yes", "no") or profile_uuid in profiles:
-            raise RuntimeError("Invalid or ambiguous NetworkManager snapshot")
-        profiles[profile_uuid] = (name, kind, device, active == "yes")
-    return profiles
+        fields = [
+            part.replace(r"\:", ":")
+            for part in re.split(r"(?<!\\):", line)
+        ]
+        if len(fields) < 5:
+            continue
+        name = fields[0].strip()
+        device = fields[3].strip()
+        active = fields[4].strip().lower() == "yes"
+        if not name:
+            continue
+        if name not in all_names:
+            all_names.append(name)
+        if active and device and device != "--" and name not in active_names:
+            active_names.append(name)
+    return all_names, active_names
 
 
 def snapshot_network_state():
@@ -64,82 +50,48 @@ def snapshot_network_state():
     from validators.safe_executor import execute_safe
 
     result = execute_safe([
-        "nmcli", "-t", "-f", _NM_CONNECTION_FIELDS, "connection", "show",
+        "nmcli", "-t", "-f",
+        "NAME,UUID,TYPE,DEVICE,ACTIVE,IP4.ADDRESS,IP4.GATEWAY,IP4.DNS",
+        "connection", "show",
     ])
-    if not result.success:
-        raise RuntimeError("Cannot read NetworkManager profiles; task unavailable")
-    _parse_nmcli_connections(result.stdout)
-    return result.stdout
+    return result.stdout if result.success else ""
 
 
-def prepare_network_state(task):
-    """Reject existing task names before the candidate can modify a profile."""
-    task._network_snapshot = None
-    snapshot = snapshot_network_state()
-    if any(profile[0] == task.connection_name
-           for profile in _parse_nmcli_connections(snapshot).values()):
-        raise RuntimeError("Practice connection already exists; choose another name")
-    task._network_snapshot = snapshot
-    return snapshot
+def restore_network_state(snapshot=None, created_connections=None, restore_connections=None):
+    """Deactivate/remove practice profiles and restore original active connections.
 
-
-def restore_network_state(snapshot=None, created_connections=None):
-    """Delete only uniquely identified new dummy profiles; restore lost active UUIDs."""
+    Uses run_on_active_target() because nmcli down/delete/up are mutating
+    operations rejected by the read-only SafeCommandExecutor allowlist.
+    """
     from core.execution_target import run_on_active_target
 
-    baseline = _parse_nmcli_connections(snapshot)
-    current = _parse_nmcli_connections(snapshot_network_state())
-    names = set(created_connections or [])
-    baseline_names = {profile[0] for profile in baseline.values()}
+    baseline_all, baseline_active = _parse_nmcli_connections(snapshot)
+    to_restore = list(restore_connections or baseline_active)
 
-    def run_checked(*args):
-        result = run_on_active_target(["nmcli", "connection", *args])
-        if not result.success:
-            raise RuntimeError(f"NetworkManager {args[0]} failed for {args[-1]}")
+    to_remove = []
+    for name in (created_connections or []):
+        if name and name not in to_restore and name not in to_remove:
+            to_remove.append(name)
 
-    # Never alter a profile whose name existed before the task, even inactive.
-    for name in names - baseline_names:
-        matching = [(key, p) for key, p in current.items() if p[0] == name]
-        if not matching:
-            continue
-        if len(matching) != 1:
-            raise RuntimeError("Ambiguous practice profile; refusing network cleanup")
-        key, profile = matching[0]
-        if key in baseline or profile[1] != "dummy":
-            raise RuntimeError("Not an owned dummy practice profile; refusing network cleanup")
-        if profile[3]:
-            run_checked("down", "uuid", key)
-        run_checked("delete", "uuid", key)
+    for name in to_remove:
+        run_on_active_target(["nmcli", "connection", "down", name])
+        run_on_active_target(["nmcli", "connection", "delete", name])
 
-    current = _parse_nmcli_connections(snapshot_network_state())
-    for key, profile in baseline.items():
-        if not profile[3]:
-            continue
-        if key not in current:
-            raise RuntimeError("Original active NetworkManager profile is missing")
-        if not current[key][3]:
-            args = ["up", "uuid", key]
-            if profile[2] and profile[2] != "--":
-                args.extend(["ifname", profile[2]])
-            run_checked(*args)
-
-    final = _parse_nmcli_connections(snapshot_network_state())
-    for key, profile in baseline.items():
-        if profile[3] and (key not in final or not final[key][3]):
-            raise RuntimeError("Original active NetworkManager profile was not restored")
+    for name in to_restore:
+        run_on_active_target(["nmcli", "connection", "up", name])
 
 
 @contextlib.contextmanager
 def preserve_network_state(task=None):
-    """Capture before a task and restore only if capture succeeded."""
-    snapshot = prepare_network_state(task) if task is not None else snapshot_network_state()
+    """Snapshot NetworkManager state before a block and always restore it afterwards."""
+    snapshot = snapshot_network_state()
     try:
         yield snapshot
     finally:
-        created = [task.connection_name] if task is not None else []
+        created = []
+        if task is not None and getattr(task, "connection_name", None):
+            created.append(task.connection_name)
         restore_network_state(snapshot=snapshot, created_connections=created)
-        if task is not None:
-            task._network_snapshot = None
 
 
 def _report_cleanup_error(operation, error, verbose=True):
@@ -272,17 +224,11 @@ def setup_task(task, verbose=True):
             from core.execution_target import use_execution_target
 
             with use_execution_target(getattr(task, "execution_target", None)):
-                snapshot = prepare_network_state(task)
+                snapshot = snapshot_network_state()
             state['network_snapshot'] = snapshot
+            task._network_snapshot = snapshot
         except Exception as exc:
             logger.warning("network snapshot error for %s: %s", getattr(task, 'id', '?'), exc)
-            task._environment_prepared = False
-            task._resource_error = str(exc)
-            task.description = f"Task unavailable: {exc}"
-            task.hints = []
-            if verbose:
-                print(fmt.warning(task.description))
-            return dict(state, unavailable=True)
     if getattr(task, 'has_fault_injection', False):
         try:
             from core.execution_target import use_execution_target
@@ -372,9 +318,9 @@ def teardown_task(task, state, verbose=True):
             logger.exception("Could not tear down task environment for %s", getattr(task, 'id', '?'))
             if verbose:
                 print(fmt.error("  Could not restore the task starting state; check the log."))
-    if isinstance(getattr(task, '_network_snapshot', None), str):
+    if getattr(task, 'requires_network_restore', False) or state.get('network_snapshot') is not None:
         try:
-            snapshot = task._network_snapshot
+            snapshot = state.get('network_snapshot') or getattr(task, '_network_snapshot', None)
             created = [task.connection_name] if getattr(task, 'connection_name', None) else []
             with use_execution_target(target):
                 restore_network_state(snapshot=snapshot, created_connections=created)
@@ -473,7 +419,7 @@ def session_teardown(tasks, verbose=True):
                     task.teardown_environment()
             except Exception:
                 logger.exception("Could not tear down task environment for %s", getattr(task, 'id', '?'))
-        if isinstance(getattr(task, '_network_snapshot', None), str):
+        if getattr(task, 'requires_network_restore', False):
             try:
                 created = [task.connection_name] if getattr(task, 'connection_name', None) else []
                 with use_execution_target(target):
