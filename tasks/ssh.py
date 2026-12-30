@@ -244,6 +244,7 @@ class SecureSSHDTask(BaseTask):
         super().__init__(id="ssh_sshd_001", category="ssh", difficulty="medium", points=12)
         self.disable_root = self.disable_password = None
         self.root_key_only = False
+        self.requires_ssh_restore = True
 
     def generate(self, **params):
         self.disable_root = params.get("disable_root", True)

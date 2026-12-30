@@ -94,6 +94,44 @@ def preserve_network_state(task=None):
         restore_network_state(snapshot=snapshot, created_connections=created)
 
 
+def prepare_ssh_state(task):
+    from core.execution_target import run_on_active_target
+
+    backup = f"/var/tmp/rhcsa-ssh-backup-{task.id}"
+
+    commands = [
+        ["mkdir", "-p", f"{backup}/sshd_config.d"],
+        ["cp", "/etc/ssh/sshd_config", f"{backup}/sshd_config"],
+        ["cp", "-a", "/etc/ssh/sshd_config.d/.", f"{backup}/sshd_config.d/"],
+    ]
+
+    for command in commands:
+        result = run_on_active_target(command)
+        if not result.success:
+            raise RuntimeError(f"SSH backup failed: {' '.join(command)}")
+
+    return backup
+
+
+def restore_ssh_state(backup):
+    from core.execution_target import run_on_active_target
+
+    commands = [
+        ["cp", f"{backup}/sshd_config", "/etc/ssh/sshd_config"],
+        ["rm", "-rf", "/etc/ssh/sshd_config.d"],
+        ["mkdir", "-p", "/etc/ssh/sshd_config.d"],
+        ["cp", "-a", f"{backup}/sshd_config.d/.", "/etc/ssh/sshd_config.d/"],
+        ["sshd", "-t"],
+        ["systemctl", "reload", "sshd"],
+        ["rm", "-rf", backup],
+    ]
+
+    for command in commands:
+        result = run_on_active_target(command)
+        if not result.success:
+            raise RuntimeError(f"SSH restore failed: {' '.join(command)}")
+
+
 def _report_cleanup_error(operation, error, verbose=True):
     """Log cleanup failures and show a concise warning to interactive users."""
     logger.error("%s failed: %s", operation, error)
@@ -229,6 +267,21 @@ def setup_task(task, verbose=True):
             task._network_snapshot = snapshot
         except Exception as exc:
             logger.warning("network snapshot error for %s: %s", getattr(task, 'id', '?'), exc)
+    if getattr(task, "requires_ssh_restore", False):
+        try:
+            from core.execution_target import use_execution_target
+
+            with use_execution_target(getattr(task, "execution_target", None)):
+                backup = prepare_ssh_state(task)
+            state["ssh_backup"] = backup
+            task._ssh_backup = backup
+
+        except Exception as exc:
+            logger.warning("SSH snapshot error for %s: %s", task.id, exc)
+            task._environment_prepared = False
+            task._resource_error = str(exc)
+            task.description = f"Task unavailable: {exc}"
+            return dict(state, unavailable=True)
     if getattr(task, 'has_fault_injection', False):
         try:
             from core.execution_target import use_execution_target
@@ -318,6 +371,16 @@ def teardown_task(task, state, verbose=True):
             logger.exception("Could not tear down task environment for %s", getattr(task, 'id', '?'))
             if verbose:
                 print(fmt.error("  Could not restore the task starting state; check the log."))
+    if state.get("ssh_backup"):
+        try:
+            with use_execution_target(target):
+                restore_ssh_state(state["ssh_backup"])
+            task._ssh_backup = None
+        except Exception:
+            logger.exception(
+                "Could not restore SSH state for %s",
+                getattr(task, "id", "?")
+            )
     if getattr(task, 'requires_network_restore', False) or state.get('network_snapshot') is not None:
         try:
             snapshot = state.get('network_snapshot') or getattr(task, '_network_snapshot', None)
@@ -419,6 +482,13 @@ def session_teardown(tasks, verbose=True):
                     task.teardown_environment()
             except Exception:
                 logger.exception("Could not tear down task environment for %s", getattr(task, 'id', '?'))
+        if getattr(task, "_ssh_backup", None):
+            try:
+                with use_execution_target(target):
+                    restore_ssh_state(task._ssh_backup)
+                task._ssh_backup = None
+            except Exception:
+                logger.exception("Could not restore SSH state for %s", getattr(task, 'id', '?'))
         if getattr(task, 'requires_network_restore', False):
             try:
                 created = [task.connection_name] if getattr(task, 'connection_name', None) else []
